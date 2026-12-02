@@ -11,6 +11,7 @@ A deterministic discrete-event simulator that replays rider requests against a f
 - [Lifecycles](#lifecycles)
 - [Routing hook](#routing-hook)
 - [Matching hook](#matching-hook)
+  - [Matcher lifecycle (optional)](#matcher-lifecycle-optional)
 - [Driver behavior](#driver-behavior)
 - [Simulation loop](#simulation-loop)
 - [Outputs](#outputs)
@@ -70,6 +71,8 @@ The built-in `greedy_nearest_eta` matcher reads one option from a `[matching]` s
 | `max_rider_path_ratio` | none | Optional. Recorded in run metadata when set. Used by `experiments/transfermatcher` as the transfer path-ratio cap (Comparison B uses 1.25). Left out of the settings JSON when unset |
 | `max_insertion_evaluations` | none | Optional. Recorded in run metadata when set. Per-Match insertion-evaluation budget for `experiments/transfermatcher` **transfer / provisional / onward scoring only** (Comparison B uses 5000; one evaluation includes path-distance measurement). Does not cap built-in greedy. Left out when unset |
 | `transfers_enabled` | none | Optional experiment-only switch for `transfermatcher`. Recorded when set. Default true when unset. False keeps greedy ordinary assignments with handoffs on, while still rematching `waiting_for_handoff` |
+
+`[hooks] matching_config` is an optional path to a file for the matcher's own configuration (see [Matcher lifecycle](#matcher-lifecycle-optional)). Core does not decode it. The path is not part of the `settings` JSON, so it never changes `settings_sha256`.
 
 `[hooks] routing = "osrm"` selects the OSRM router; its options live in their own `[osrm]` section:
 
@@ -226,6 +229,50 @@ The matcher sends only the ordered stops. The simulator starts the plan from the
 - A request is in at most one plan.
 - An invalid change is rejected as a whole and logged as `plan_rejected`; the supply keeps its previous plan.
 
+### Matcher lifecycle (optional)
+
+A matcher normally implements only `Match`. The runner also type-asserts two optional interfaces, so matchers that don't implement them are unchanged and their outputs stay byte-identical.
+
+```go
+// Called once, immediately before the run, after the matcher, router and
+// simulator are built and the inputs are loaded.
+type MatcherInitializer interface{ Init(init MatchInit) error }
+
+type MatchInit struct {
+    Settings   Settings // resolved: flag path overrides applied, Router metadata filled in
+    Config     []byte   // raw bytes of the [hooks] matching_config file; nil means defaults
+    Simulation SimulationInfo
+}
+
+type SimulationInfo struct {
+    StartAt, HorizonAt int64 // first requested_at; largest requested_at, online_at or offline_at
+    DurationSeconds    int64 // HorizonAt - StartAt, the planned span (the realized end is unknown yet)
+    Bounds             Bounds // box around every request origin and destination and every supply online location
+    RequestCount       int
+    SupplyCount        int
+    OutputDirectory    string
+}
+
+type Bounds struct{ Min, Max Location }
+
+// Called once after a successful run, after the core CSVs are written.
+type MatcherReporter interface{ Summary() (MatcherSummary, error) }
+
+type MatcherSummary struct {
+    ConfigSHA256 string            // SHA-256 of the matcher's resolved config as canonical JSON
+    Fields       map[string]string // recorded in matcher_summary.json
+    Files        []MatcherFile     // extra output files
+}
+
+type MatcherFile struct{ Name string; Data []byte }
+```
+
+- **Config.** `[hooks] matching_config = "path"` names a file the runner reads and passes as `MatchInit.Config`; the matcher parses it. Unset means `Config` is nil and the matcher uses its defaults. A path that is set but can't be read fails the run before `Init`.
+- **Order.** `Init` runs once before the run. If `Init` returns an error, or the run fails, the run fails and `Summary` is not called. After a successful run the runner writes the core CSVs, calls `Summary`, then writes the matcher files.
+- **`matcher_summary.json`.** Written to the output directory when the matcher implements `MatcherReporter`: a JSON object of `Fields`, plus `config_sha256` when `ConfigSHA256` is set (a `config_sha256` field alongside a non-empty `ConfigSHA256` is an error).
+- **Extra files.** Each `Files` entry is written to the output directory. A `Name` that is empty, `.` or `..`, contains `/` or `\`, repeats, or equals a core output (`trips.csv`, `trip_legs.csv`, `supply_event_log.csv`, `supply_summary.csv`, `run_summary.csv`, `run_metadata.csv`) or `matcher_summary.json` fails the run, and no matcher files are written.
+- **`matcher_config_sha256`.** When `ConfigSHA256` is non-empty, `run_metadata.csv` gets one more last column with that value (after `timezone` when both are present). Otherwise the columns are unchanged.
+
 ## Driver behavior
 
 A driver behavior plugin decides what drivers do on their own, outside the matcher's plans. It's chosen in settings and registered by name like the matcher, router, readers and writers:
@@ -381,8 +428,9 @@ Identifies the run so two runs can be compared as a pair.
 | `simulation_start_at` | Simulated clock start: the first `requested_at` |
 | `simulation_end_at` | Simulated time of the last processed event (batch ticks excluded). With `stop_when_requests_resolved` (default) this is when the last request was resolved |
 | `timezone` | Optional, last column: the `[simulation] timezone` setting. The column is written only when the setting is set, so runs without it keep the same columns and bytes |
+| `matcher_config_sha256` | Optional, last column: the `ConfigSHA256` from the matcher's `Summary`. Written only when the matcher returns a non-empty hash, so runs without it keep the same columns and bytes |
 
-Two runs are **paired** when `requests_sha256` and `supply_sha256` match. A different `settings_sha256` is expected when comparing strategies.
+Two runs are **paired** when `requests_sha256` and `supply_sha256` match (and `matcher_config_sha256` too, when both runs have it). A different `settings_sha256` is expected when comparing strategies.
 
 ## Command line
 

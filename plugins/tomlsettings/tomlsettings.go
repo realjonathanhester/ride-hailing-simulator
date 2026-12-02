@@ -30,6 +30,7 @@ type file struct {
 		Matching       string `toml:"matching"`
 		DriverBehavior string `toml:"driver_behavior"`
 		Routing        string `toml:"routing"`
+		MatchingConfig string `toml:"matching_config"`
 	} `toml:"hooks"`
 	Matching struct {
 		MaxCandidateCars        *int     `toml:"max_candidate_cars"`
@@ -80,6 +81,7 @@ func (r Reader) ReadSettings() (model.Settings, error) {
 		AverageSpeedMetersPerSecond:   10.0,
 		StopWhenRequestsResolved:      true,
 		MatchingHook:                  orDefault(f.Hooks.Matching, "greedy_nearest_eta"),
+		MatchingConfigPath:            f.Hooks.MatchingConfig,
 		RoutingHook:                   orDefault(f.Hooks.Routing, "straight_line"),
 		OSRM: model.OSRMSettings{
 			URL: rt.URL, Profile: rt.Profile, CachePath: rt.CachePath, DatasetMetadataPath: rt.DatasetMetadataPath,

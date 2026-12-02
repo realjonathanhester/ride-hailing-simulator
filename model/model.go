@@ -69,6 +69,10 @@ type Settings struct {
 	Router *RouterMetadata `json:"router,omitempty"`
 	OSRM   OSRMSettings    `json:"-"`
 	IO     IOSettings      `json:"-"`
+	// MatchingConfigPath is the optional [hooks] matching_config file. Like
+	// the other I/O paths it is left out of the settings JSON, so it never
+	// changes settings_sha256.
+	MatchingConfigPath string `json:"-"`
 }
 
 // OSRMSettings holds the [osrm] options of the osrm routing hook.
@@ -264,6 +268,69 @@ type PlanChange struct {
 // Matcher is the matching hook.
 type Matcher interface {
 	Match(input MatchInput) []PlanChange
+}
+
+// MatcherInitializer is an optional Matcher extension. The runner calls Init
+// once, after inputs are loaded and the simulator is built, immediately
+// before the run. Matchers that don't implement it are unchanged.
+type MatcherInitializer interface {
+	Init(init MatchInit) error
+}
+
+// MatchInit is what a MatcherInitializer receives.
+type MatchInit struct {
+	// Settings are the resolved core settings, with flag path overrides
+	// applied and Router metadata filled in when the router provides it.
+	Settings Settings
+	// Config is the raw contents of the [hooks] matching_config file. Nil or
+	// empty means the matcher's defaults.
+	Config     []byte
+	Simulation SimulationInfo
+}
+
+// SimulationInfo describes the inputs of the run about to start.
+type SimulationInfo struct {
+	// StartAt is the first requested_at; run_metadata.simulation_start_at.
+	StartAt int64
+	// HorizonAt is the largest requested_at, online_at or offline_at.
+	HorizonAt int64
+	// DurationSeconds is HorizonAt - StartAt, the planned span. The realized
+	// simulation_end_at is unknown until the run finishes.
+	DurationSeconds int64
+	// Bounds is the axis-aligned box around every request origin and
+	// destination and every supply online location.
+	Bounds          Bounds
+	RequestCount    int
+	SupplyCount     int
+	OutputDirectory string
+}
+
+// Bounds is an axis-aligned box in degrees.
+type Bounds struct{ Min, Max Location }
+
+// MatcherReporter is an optional Matcher extension. The runner calls Summary
+// once after a successful run, after the core CSVs are written. It is not
+// called when the run fails.
+type MatcherReporter interface {
+	Summary() (MatcherSummary, error)
+}
+
+// MatcherSummary is what a MatcherReporter returns.
+type MatcherSummary struct {
+	// ConfigSHA256 is the SHA-256 of the matcher's resolved config as
+	// canonical JSON. When non-empty the runner adds the optional
+	// matcher_config_sha256 column to run_metadata.csv.
+	ConfigSHA256 string
+	// Fields are recorded in matcher_summary.json.
+	Fields map[string]string
+	// Files are extra artifacts written to the output directory.
+	Files []MatcherFile
+}
+
+// MatcherFile is an extra output file. Name must be a plain file name.
+type MatcherFile struct {
+	Name string
+	Data []byte
 }
 
 // Triggers.
