@@ -250,7 +250,7 @@ func (cy *cycle) choose(r model.RequestView, kept []*Candidate) *Candidate {
 		if c.current {
 			return true
 		}
-		if deadline := cy.pickupDeadline(r); deadline != nil && c.Estimate.WaitSeconds > *deadline-cy.in.Now {
+		if deadline := cy.pickupArrivalDeadline(r); deadline != nil && c.Estimate.WaitSeconds > *deadline-cy.in.Now {
 			return false
 		}
 		return c.Kind != KindForwardDispatch || !haveOpen || c.Estimate.WaitSeconds <= bestOpenWait+cy.config.ForwardDispatchMaxExtraWaitSeconds
@@ -302,7 +302,7 @@ func (cy *cycle) regret(r model.RequestView, kept []*Candidate, chosen *Candidat
 	if !ok {
 		return 0
 	}
-	best, deadline := chosenCost, cy.pickupDeadline(r)
+	best, deadline := chosenCost, cy.pickupArrivalDeadline(r)
 	for _, c := range kept {
 		if cost, wait, ok := exactCost(c); ok && cost < best && (deadline == nil || c.current || wait <= *deadline-cy.in.Now) {
 			best = cost
