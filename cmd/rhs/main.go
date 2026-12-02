@@ -13,6 +13,7 @@ import (
 	"os"
 
 	_ "github.com/realjonathanhester/ride-hailing-simulator/experiments/transfermatcher"
+	_ "github.com/realjonathanhester/ride-hailing-simulator/matchers/dispatch"
 	"github.com/realjonathanhester/ride-hailing-simulator/progress"
 	"github.com/realjonathanhester/ride-hailing-simulator/runner"
 	"github.com/realjonathanhester/ride-hailing-simulator/viewer"

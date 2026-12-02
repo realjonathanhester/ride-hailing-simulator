@@ -14,6 +14,7 @@ import (
 
 	"github.com/realjonathanhester/ride-hailing-simulator/experiments/sweep"
 	_ "github.com/realjonathanhester/ride-hailing-simulator/experiments/transfermatcher"
+	_ "github.com/realjonathanhester/ride-hailing-simulator/matchers/dispatch"
 )
 
 func main() {
