@@ -119,6 +119,16 @@ func RunWithOptions(settingsPath string, paths Paths, options Options) (*simulat
 	sim := simulator.New(settings, router, matcher)
 	sim.SetDriverBehavior(behavior)
 
+	if initializer, ok := matcher.(model.MatcherInitializer); ok {
+		init, err := matchInit(settings, requests, supplies)
+		if err != nil {
+			return nil, err
+		}
+		if err := initializer.Init(init); err != nil {
+			return nil, fmt.Errorf("matcher init: %w", err)
+		}
+	}
+
 	var reporter *progress.Reporter
 	var last progress.Snapshot
 	if options.Progress != nil {
@@ -191,6 +201,15 @@ func RunWithOptions(settingsPath string, paths Paths, options Options) (*simulat
 	}
 	for _, o := range outputs {
 		if err := write(&csvio.Writer{Path: filepath.Join(settings.IO.OutputDirectory, o.name)}, o.columns, o.rows); err != nil {
+			return nil, err
+		}
+	}
+	if matcherReporter, ok := matcher.(model.MatcherReporter); ok {
+		summary, err := matcherReporter.Summary()
+		if err != nil {
+			return nil, fmt.Errorf("matcher summary: %w", err)
+		}
+		if err := finishMatcherOutputs(settings, result, summary); err != nil {
 			return nil, err
 		}
 	}
