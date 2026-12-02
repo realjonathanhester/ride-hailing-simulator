@@ -165,7 +165,7 @@ func (cy *cycle) prune(r model.RequestView, candidates []*Candidate, context Sup
 	var kept []*Candidate
 	for _, candidate := range candidates {
 		if !candidate.current {
-			if deadline := cy.pickupDeadline(r); deadline != nil && candidate.Bound.WaitSeconds > *deadline-cy.in.Now {
+			if deadline := cy.pickupArrivalDeadline(r); deadline != nil && candidate.Bound.WaitSeconds > *deadline-cy.in.Now {
 				continue
 			}
 			if candidate.Kind == KindForwardDispatch && haveOpen && candidate.Bound.WaitSeconds > bestOpenWait+c.ForwardDispatchMaxExtraWaitSeconds {
@@ -197,4 +197,16 @@ func (cy *cycle) pickupDeadline(r model.RequestView) *int64 {
 		return &deadline
 	}
 	return nil
+}
+
+// pickupArrivalDeadline is the latest driver arrival that still leaves
+// pickup_dwell_seconds to board before the pickup deadline. The core cancels
+// a rider still in driver_arrived at requested_at + max_request_to_pickup.
+func (cy *cycle) pickupArrivalDeadline(r model.RequestView) *int64 {
+	deadline := cy.pickupDeadline(r)
+	if deadline == nil {
+		return nil
+	}
+	at := *deadline - cy.in.Settings.PickupDwellSeconds
+	return &at
 }

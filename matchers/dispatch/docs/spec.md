@@ -197,7 +197,7 @@ For busy cars, `available_at = eta_at(last dropoff) + dropoff_dwell_seconds`, re
 
 **Pruning, in order:**
 
-1. Drop if `wait_bound > cancel_at - now` (the rider would cancel anyway).
+1. Drop if `wait_bound > cancel_at - now` (the rider would cancel anyway). The arrival deadline includes the pickup dwell: the core cancels a rider still dwelling at `cancel_at`, so the check is `wait_bound > cancel_at - pickup_dwell_seconds - now`, and the exact-wait check in the choice uses the same deadline.
 2. Drop a forward-dispatch candidate whose `wait_bound` exceeds the best open candidate's tier-1 wait by more than `forward_dispatch_max_extra_wait_seconds`.
 3. Sort by `cost_bound`, then `supply_id`. Then apply the [routing-cost stopping rule](#routing-cost-and-fidelity) during evaluation.
 
