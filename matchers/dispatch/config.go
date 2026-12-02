@@ -1,0 +1,166 @@
+package dispatch
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Config is the resolved [dispatch] table of the matching_config file, with
+// defaults filled in. See docs/spec.md, Configuration.
+type Config struct {
+	CostModel                          string  `toml:"cost_model" json:"cost_model"`
+	RiderValuePerHour                  float64 `toml:"rider_value_per_hour" json:"rider_value_per_hour"`
+	DriverCostPerHour                  float64 `toml:"driver_cost_per_hour" json:"driver_cost_per_hour"`
+	ReassignmentHysteresisDollars      float64 `toml:"reassignment_hysteresis_dollars" json:"reassignment_hysteresis_dollars"`
+	Fidelity                           string  `toml:"fidelity" json:"fidelity"`
+	RoutingCallCost                    Dollars `toml:"routing_call_cost" json:"routing_call_cost"`
+	RoutingRequestCost                 float64 `toml:"routing_request_cost" json:"routing_request_cost"`
+	CacheScope                         string  `toml:"cache_scope" json:"cache_scope"`
+	CacheTimeBucketSeconds             int64   `toml:"cache_time_bucket_seconds" json:"cache_time_bucket_seconds"`
+	OpenCandidateLimit                 int     `toml:"open_candidate_limit" json:"open_candidate_limit"`
+	BusyCandidateLimit                 int     `toml:"busy_candidate_limit" json:"busy_candidate_limit"`
+	CandidateRadiusMeters              int64   `toml:"candidate_radius_meters" json:"candidate_radius_meters"`
+	GridCellMeters                     int64   `toml:"grid_cell_meters" json:"grid_cell_meters"`
+	LowerBoundSpeedMetersPerSecond     float64 `toml:"lower_bound_speed_meters_per_second" json:"lower_bound_speed_meters_per_second"`
+	EstimateSpeedMetersPerSecond       float64 `toml:"estimate_speed_meters_per_second" json:"estimate_speed_meters_per_second"`
+	EstimateDetourFactor               float64 `toml:"estimate_detour_factor" json:"estimate_detour_factor"`
+	SupplyRadiusMeters                 int64   `toml:"supply_radius_meters" json:"supply_radius_meters"`
+	SupplySoonSeconds                  int64   `toml:"supply_soon_seconds" json:"supply_soon_seconds"`
+	BusySoonWeight                     float64 `toml:"busy_soon_weight" json:"busy_soon_weight"`
+	DemandHistorySeconds               int64   `toml:"demand_history_seconds" json:"demand_history_seconds"`
+	DemandHorizonSeconds               int64   `toml:"demand_horizon_seconds" json:"demand_horizon_seconds"`
+	SupplyRatioReference               float64 `toml:"supply_ratio_reference" json:"supply_ratio_reference"`
+	SupplyRatioExponent                float64 `toml:"supply_ratio_exponent" json:"supply_ratio_exponent"`
+	SupplyScaleMin                     float64 `toml:"supply_scale_min" json:"supply_scale_min"`
+	SupplyScaleMax                     float64 `toml:"supply_scale_max" json:"supply_scale_max"`
+	ForwardDispatchEnabled             bool    `toml:"forward_dispatch_enabled" json:"forward_dispatch_enabled"`
+	ForwardDispatchMaxRemainingSeconds int64   `toml:"forward_dispatch_max_remaining_seconds" json:"forward_dispatch_max_remaining_seconds"`
+	ForwardDispatchMaxChain            int     `toml:"forward_dispatch_max_chain" json:"forward_dispatch_max_chain"`
+	ForwardDispatchMaxExtraWaitSeconds int64   `toml:"forward_dispatch_max_extra_wait_seconds" json:"forward_dispatch_max_extra_wait_seconds"`
+	LockForwardDispatch                bool    `toml:"lock_forward_dispatch" json:"lock_forward_dispatch"`
+	AuditRegret                        bool    `toml:"audit_regret" json:"audit_regret"`
+}
+
+// Dollars is a float64 that may be +Inf (fidelity bound_only). It is written
+// to JSON as a number, or as the string "+Inf".
+type Dollars float64
+
+// MarshalJSON keeps the resolved config valid JSON when the cost is +Inf.
+func (d Dollars) MarshalJSON() ([]byte, error) {
+	if math.IsInf(float64(d), 1) {
+		return []byte(`"+Inf"`), nil
+	}
+	return json.Marshal(float64(d))
+}
+
+// fidelityCosts maps each fidelity preset to its routing_call_cost.
+var fidelityCosts = map[string]float64{
+	"bound_only": math.Inf(1),
+	"low":        0.05,
+	"medium":     0.005,
+	"high":       0.001,
+	"exact":      0,
+}
+
+// DefaultConfig returns the proposed defaults from docs/spec.md.
+func DefaultConfig() Config {
+	return Config{
+		CostModel:                          "two_rate",
+		RiderValuePerHour:                  20,
+		DriverCostPerHour:                  6,
+		ReassignmentHysteresisDollars:      0.50,
+		Fidelity:                           "medium",
+		RoutingCallCost:                    0.005,
+		RoutingRequestCost:                 0,
+		CacheScope:                         "run",
+		CacheTimeBucketSeconds:             0,
+		OpenCandidateLimit:                 12,
+		BusyCandidateLimit:                 6,
+		CandidateRadiusMeters:              9000,
+		GridCellMeters:                     500,
+		LowerBoundSpeedMetersPerSecond:     33.5,
+		EstimateSpeedMetersPerSecond:       10.0,
+		EstimateDetourFactor:               1.3,
+		SupplyRadiusMeters:                 1500,
+		SupplySoonSeconds:                  300,
+		BusySoonWeight:                     0.5,
+		DemandHistorySeconds:               900,
+		DemandHorizonSeconds:               900,
+		SupplyRatioReference:               1.0,
+		SupplyRatioExponent:                1.0,
+		SupplyScaleMin:                     0.25,
+		SupplyScaleMax:                     4.0,
+		ForwardDispatchEnabled:             true,
+		ForwardDispatchMaxRemainingSeconds: 900,
+		ForwardDispatchMaxChain:            1,
+		ForwardDispatchMaxExtraWaitSeconds: 600,
+	}
+}
+
+// parseConfig reads the [dispatch] table. Empty input means defaults.
+// Unknown keys are an error. An explicit routing_call_cost overrides the
+// fidelity preset.
+func parseConfig(data []byte) (Config, error) {
+	file := struct {
+		Dispatch Config `toml:"dispatch"`
+	}{Dispatch: DefaultConfig()}
+	if len(bytes.TrimSpace(data)) > 0 {
+		meta, err := toml.Decode(string(data), &file)
+		if err != nil {
+			return Config{}, fmt.Errorf("dispatch config: %w", err)
+		}
+		if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+			return Config{}, fmt.Errorf("dispatch config: unknown settings %v", undecoded)
+		}
+		cost, preset := fidelityCosts[file.Dispatch.Fidelity]
+		if !preset {
+			return Config{}, fmt.Errorf("dispatch config: unknown fidelity %q", file.Dispatch.Fidelity)
+		}
+		if !meta.IsDefined("dispatch", "routing_call_cost") {
+			file.Dispatch.RoutingCallCost = Dollars(cost)
+		}
+	}
+	c := file.Dispatch
+	switch {
+	case c.CostModel != "two_rate":
+		return Config{}, fmt.Errorf("dispatch config: cost_model %q is not implemented (two_rate only)", c.CostModel)
+	case c.CacheScope != "run" && c.CacheScope != "cycle":
+		return Config{}, fmt.Errorf("dispatch config: cache_scope must be run or cycle, got %q", c.CacheScope)
+	case c.RiderValuePerHour < 0 || c.DriverCostPerHour < 0 || c.ReassignmentHysteresisDollars < 0 ||
+		c.RoutingCallCost < 0 || c.RoutingRequestCost < 0 || c.BusySoonWeight < 0:
+		return Config{}, fmt.Errorf("dispatch config: dollar rates and weights must not be negative")
+	case c.LowerBoundSpeedMetersPerSecond <= 0 || c.EstimateSpeedMetersPerSecond <= 0 || c.EstimateDetourFactor <= 0:
+		return Config{}, fmt.Errorf("dispatch config: speeds and the detour factor must be positive")
+	case c.GridCellMeters <= 0 || c.CandidateRadiusMeters < 0 || c.SupplyRadiusMeters < 0:
+		return Config{}, fmt.Errorf("dispatch config: grid_cell_meters must be positive and radii not negative")
+	case c.OpenCandidateLimit < 0 || c.BusyCandidateLimit < 0 || c.ForwardDispatchMaxChain < 0:
+		return Config{}, fmt.Errorf("dispatch config: candidate limits must not be negative")
+	case c.CacheTimeBucketSeconds < 0 || c.SupplySoonSeconds < 0 || c.DemandHistorySeconds < 0 || c.DemandHorizonSeconds < 0 ||
+		c.ForwardDispatchMaxRemainingSeconds < 0 || c.ForwardDispatchMaxExtraWaitSeconds < 0:
+		return Config{}, fmt.Errorf("dispatch config: time settings must not be negative")
+	case c.SupplyRatioReference <= 0 || c.SupplyScaleMin <= 0 || c.SupplyScaleMax < c.SupplyScaleMin:
+		return Config{}, fmt.Errorf("dispatch config: supply_ratio_reference and supply_scale_min must be positive, and supply_scale_max at least supply_scale_min")
+	}
+	return c, nil
+}
+
+// canonicalJSON is the resolved config as JSON in field order; its SHA-256
+// is the config hash.
+func (c Config) canonicalJSON() []byte {
+	data, err := json.Marshal(c)
+	if err != nil {
+		panic(err) // every field is a plain value
+	}
+	return data
+}
+
+func (c Config) sha256() string {
+	sum := sha256.Sum256(c.canonicalJSON())
+	return hex.EncodeToString(sum[:])
+}

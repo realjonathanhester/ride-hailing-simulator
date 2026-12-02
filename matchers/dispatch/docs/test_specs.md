@@ -1,0 +1,154 @@
+# Dispatch matcher: Test specification
+
+REVISED DRAFT. The only kind of test in `matchers/dispatch/` is a component test of the matcher itself, plus exactly one simulation smoke test. There are no unit tests of internals (cost model, candidate generator, MeteredRouter, cache, supply model, stopping rule, or config parsing).
+
+## Rule
+
+Every behavior test builds a `model.MatchInput`, calls `Init` (to load config and simulation info) and `Match`, and asserts on the returned `[]PlanChange`. Routing spend is inspected on the fake counting router and, where useful, on `Summary`. Property-style tests are allowed only when they also go through `Match` with generated `MatchInput`s (a deterministic parameter grid; no random numbers).
+
+Behavior tests assert only what the behavior is about. Names are `snake_case` and map to `TestXxx` in Go.
+
+A/B comparisons against greedy on a benchmark are not a test; see [spec.md open questions](spec.md#open-questions).
+
+## File layout
+
+All of this stays inside `matchers/dispatch/`:
+
+```
+matchers/dispatch/
+├── helpers_test.go         # fake counting router, landmarks, MatchInput builders, Init helper
+├── forward_test.go         # eligibility, scarce/plentiful choice, extra-wait cap, chain limit
+├── supply_test.go          # supply-aware weight, soon-free cars
+├── routing_test.go         # call-cost stopping, bound_only, cache hits
+├── reassignment_test.go    # soft move, lock, no-improvement costs nothing
+├── properties_test.go      # generated MatchInputs: exact vs exhaustive, monotone cost, deterministic, vs greedy
+├── smoke_test.go           # the one simulation-level test
+└── testdata/
+    ├── dispatch/           # matcher config TOML passed to Init (`base_dispatch.toml` and variants)
+    └── smoke/              # the smoke fixture only: settings.toml, supply.csv, requests.csv
+```
+
+`helpers_test.go` is the only shared test helper. It does not test anything on its own.
+
+## Fixtures and helpers
+
+Landmarks, IDs and base time `T = 1767225600` follow the core [test_specs.md](../../../docs/test_specs.md#naming-conventions). Straight-line / bound speeds in Match tests are 10 m/s, with `estimate_detour_factor = 1.0` and `demand_history_seconds = 0` unless a case says otherwise. Each config file is complete (no inheritance) and names in its file name the one thing that differs from `base_dispatch.toml`.
+
+`MatchInput`s are built in helpers (cars, requests, plans, `now`, trigger, settings). They are not loaded from the smoke CSVs. A typical forward-dispatch input at `now = T+264` is: one open request `coit_tower_to_ferry_building`; a busy car `car_at_kezar_stadium` whose last stop is a dropoff at Coit Tower with `eta_at = T+594` (W = 330, D = 0); an idle car `car_at_union_square` 1608 m from the pickup (W = D = 161 at 10 m/s).
+
+**Fake counting router.** `fakeRouter` implements `model.Router` and `model.LegEstimator` from a table of landmark-pair costs. It is asymmetric and not proportional to haversine, so a bound can be loose or misleading. It counts `Route` and `Estimate` calls and every element, and fails the test on a missing pair. Tests compare those counts with the decision (and with `Summary` when the charge itself is the point). For cases that use true straight-line times, the table is filled with those times.
+
+Each test constructs a fresh matcher, calls `Init` with the config bytes and a `SimulationInfo` derived from the input (start, horizon, bounds), then `Match`.
+
+## Tests
+
+### Supply-aware weighting and forward-dispatch choice (`supply_test.go`, `forward_test.go`)
+
+#### `forward_dispatch_wins_when_supply_is_scarce`
+
+- **Input:** the typical FD input above; `base_dispatch.toml` (R = 1500, `v_r` = $20/h, `c_d` = $6/h).
+- **Why:** Remaining 330 > `T_soon` 300, so the busy car is not soon-free. The idle car is outside R, so S = 0, g = 4, `c_d_eff` = $24/h. Busy J = 20·330/3600 = $1.8333. Idle J = 20·161/3600 + 24·161/3600 = $1.9678. Extra wait 169 s is under the 600 s time cap.
+- **Assert:** one `PlanChange` for `car_at_kezar_stadium` that appends pickup and dropoff of `coit_tower_to_ferry_building`. The idle car is unchanged (no change, or not listed).
+
+#### `idle_car_wins_when_supply_is_plentiful`
+
+- **Input:** same `MatchInput`, `wide_supply_radius.toml` (R = 2000).
+- **Why:** The idle car is now in S: S = 1, D_L = 1, ρ = 1, g = 1, `c_d_eff` = $6/h. Idle J = 20·161/3600 + 6·161/3600 = $1.1628 < busy J = $1.8333.
+- **Assert:** the plan change assigns the request to `car_at_union_square`.
+
+#### `soon_free_nearby_car_flips_choice_to_idle`
+
+- **Input:** the scarce input (R = 1500) plus a third busy car whose dropoff is within R of the pickup, remaining 200 s (≤ `T_soon`), but which is not itself a candidate (`busy_candidate_limit = 1` keeps only the closer Kezar car).
+- **Why:** The third car adds 0.5 to S. ρ = 0.5, g = 2, `c_d_eff` = $12/h. Idle J = 20·161/3600 + 12·161/3600 = $1.4311 < busy J = $1.8333. Without that car, the scarce case assigns to Kezar.
+- **Assert:** the request is assigned to `car_at_union_square`.
+
+#### `extra_wait_cap_blocks_forward_dispatch`
+
+- **Input:** scarce input, `short_forward_extra_wait.toml` (`forward_dispatch_max_extra_wait_seconds = 120`).
+- **Assert:** assigned to `car_at_union_square` (169 s > 120 s time cap), even though J in dollars would prefer the busy car.
+
+#### `forward_dispatch_eligibility`
+
+Table of `MatchInput`s, each with one open request and one otherwise-usable busy car. Assert the busy car receives no plan change (and the request is assigned to an idle car when one is present, otherwise not assigned):
+
+- car is `going_offline`
+- plan ends in a pickup, not a dropoff
+- plan holds a handoff stop (the plan is left untouched)
+- queued, not-yet-picked-up requests already equal `forward_dispatch_max_chain` (default 1)
+- `available_at − now` exceeds `forward_dispatch_max_remaining_seconds` (900)
+
+#### `forward_dispatch_chain_limit`
+
+- **Input:** the Kezar car already has one queued (not-yet-picked-up) request in its plan; a new open request at Coit Tower; no other car. Config default, chain limit 1.
+- **Assert:** no plan change on the Kezar car (the new request is not appended).
+
+### Routing-cost tradeoff (`routing_test.go`)
+
+#### `bound_only_makes_no_router_calls`
+
+- **Input:** two candidate cars and one request; `bound_only.toml`.
+- **Assert:** a plan change is returned; the fake router’s element and call counts stay 0.
+
+#### `routing_cost_skips_candidate_when_bound_gap_is_small`
+
+- **Input:** an exacted-best car and a second car whose admissible `cost_bound` is within `routing_call_cost` of that J in dollars (gap ≤ the dollar `call_cost`) vs a variant where the gap is strictly larger.
+- **Assert:** the small-gap input does not call the router for the second car; the large-gap input does. The chosen plan is the first car in both cases if its exact J is best.
+
+#### `cache_hit_is_not_charged`
+
+- **Input:** any input that causes at least one charged element; the same matcher (cache_scope = run) is then called again with an identical `MatchInput`.
+- **Assert:** the second `Match` adds no new elements or router calls on the fake router; `Summary` charged elements are unchanged after the second call.
+
+### Reassignment (`reassignment_test.go`)
+
+Reassignment cases use trigger `supply_online` (or `batch_tick`), `reassignment_enabled = true`, and a request already `assigned`.
+
+#### `forward_dispatched_request_moves_to_new_idle_car`
+
+- **Input:** the scarce assignment already on the Kezar car (pickup `eta_at = T+594`); `now = T+320` (remaining wait 274 s, J = 20·274/3600 = $1.5222); a new idle car at Coit Tower; `h` = $0.50.
+- **Assert:** plan changes unassign the Kezar car and assign the request to `car_at_coit_tower` (J = $0 beats $1.5222 by more than $0.50).
+
+#### `locked_forward_dispatch_does_not_move`
+
+- **Input:** the same, with `lock_forward_dispatch = true`.
+- **Assert:** no plan change (the request stays on the Kezar car).
+
+#### `reassignment_check_without_improvement_costs_nothing`
+
+- **Input:** the same assigned request, plus a far idle car whose `cost_bound` in dollars exceeds `J_current − h`.
+- **Assert:** no plan change, and the fake router is not called.
+
+### Properties, through `Match` (`properties_test.go`)
+
+A fixed table of 50 `MatchInput`s (5 to 40 cars and 1 to 10 open requests on a 6 × 6 landmark grid, nested loops, no random numbers). The fake router’s table is the oracle: the test can compute exact J for any eligible car without calling matcher internals.
+
+#### `cost_zero_equals_exhaustive`
+
+With `fidelity = exact` (`routing_call_cost = $0`) and one open request, the assigned `supply_id` equals the eligible car with minimum exact J in dollars (ties to lower `supply_id`). This is also the check that bound-and-cut does not change the winner versus pricing every generated candidate.
+
+#### `raising_cost_never_increases_calls`
+
+For one open request on a fixed `MatchInput`, as `routing_call_cost` goes $0, $0.001, $0.005, $0.05, +Inf, the fake router’s charged-element count is non-increasing. This is a per-`Match` claim only; it is not asserted across a simulation.
+
+#### `zero_driver_cost_matches_greedy`
+
+With `driver_cost_per_hour = 0`, `routing_call_cost = $0`, extra-wait cap off and `reassignment_hysteresis_dollars = 0`, `Match` returns the same plan changes (same `supply_id` and stop order) as `matching.NewGreedy().Match` on that input. `J` then reduces to rider-wait dollars, which preserves nearest-ETA ranking.
+
+#### `deterministic_match`
+
+Two fresh matchers, each `Init`+`Match` on equal inputs, return equal `[]PlanChange` and produce equal fake-router counts.
+
+### Smoke test (`smoke_test.go`)
+
+Exactly one simulation-level test, `dispatch_smoke_runs_through_simulator`. It is the only test that calls `runner.RunFiles`.
+
+- **Fixtures:** `testdata/smoke/` — a tiny settings file with `[hooks] matching = "dispatch"` and `routing = "straight_line"`, one supply file (one or two cars), one demand file (one or two requests), and a `matching_config` pointing at `testdata/dispatch/base_dispatch.toml`.
+- **Assert:** the run succeeds; every request is `completed` or `canceled`; `matcher_summary.json` is written in the output directory and reports non-negative `elements_charged`, router-call and cache-hit counts, non-negative dollar totals for objective, wait cost, deadhead cost and routing spend, and a `config_sha256`. No other core output is exhaustively checked.
+
+## Out of scope (not tests)
+
+- An A/B of dispatch versus `greedy_nearest_eta` on `austin_weekday_100` (or any other benchmark). Internal comparisons may be run by hand; they are not part of this test plan.
+- Any other simulation-level or CLI-level test.
+- Unit tests of internals, including config-key rejection and config-hash stability as standalone cases (unknown keys still fail `Init`; that is not a dedicated test).
+
+A byte-identity test that a greedy run without `matching_config` keeps its `run_metadata.csv` columns would live in the core `tests/` folder, as part of the lifecycle core change, not in `matchers/dispatch/`. Whether to add it is an open question in [spec.md](spec.md#open-questions).
