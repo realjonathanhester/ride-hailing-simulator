@@ -14,6 +14,7 @@ td.number { text-align: right; font-variant-numeric: tabular-nums; }
 .map { height: 420px; border: 1px solid #ccd; border-radius: 6px; margin: .6rem 0; }
 .map-notice { display: flex; align-items: center; justify-content: center; background: #f4f5f7; color: #667; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+.trip-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr)); } /* the time tables are wide */
 .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .histogram { display: flex; align-items: flex-end; gap: 2px; height: 80px; margin: .4rem 0 1rem; }
 .histogram div { background: #4a7bd0; min-width: 10px; flex: 1; position: relative; }
@@ -55,3 +56,10 @@ input.invalid { outline: 2px solid #c62828; }
 .kpi-label { color: #555; font-size: 0.9em; }
 .playback-legend { margin-bottom: 8px; font-size: 0.9em; color: #333; }
 .playback-legend img { vertical-align: middle; }
+.playback-decisions { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 8px; }
+.trip-legend { font-size: .85rem; margin-bottom: 6px; }
+.trip-legend img, .trip-legend span { vertical-align: middle; }
+.rhs-ring { position: relative; width: 44px; height: 44px; box-sizing: border-box; border: 4px solid; border-radius: 50%; pointer-events: none; }
+.rhs-ring span { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 2px; padding: 1px 6px; border-radius: 4px; color: #fff; font-size: 12px; font-weight: bold; white-space: nowrap; line-height: 1.4; }
+.rhs-ring-label { text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+.swatch.ring { width: 8px; height: 8px; border: 3px solid; border-radius: 50%; background: none; vertical-align: middle; }
