@@ -1,0 +1,26 @@
+{
+  "name": "midday_balanced_hold",
+  "role": "holdout",
+  "regime": "source-ratio midday",
+  "seed": 20161002,
+  "source": "benchmarks/austin_weekday_10k",
+  "window_local": "10:00-13:00 America/Chicago",
+  "window_start": 1767801600,
+  "window_end": 1767812400,
+  "lead_seconds": 900,
+  "finish_buffer_seconds": 3600,
+  "source_requests_in_window": 1156,
+  "source_supply_online_in_window_with_lead": 797,
+  "supply_scale": 1.0,
+  "keep_probability": 0.8650519031141869,
+  "copied_shifts": 0,
+  "requests": 1000,
+  "supply": 700,
+  "supply_per_request_source": 0.6894463667820069,
+  "supply_per_request": 0.7,
+  "requests_by_category": {
+    "REGULAR": 972,
+    "SUV": 19,
+    "PREMIUM": 9
+  }
+}
