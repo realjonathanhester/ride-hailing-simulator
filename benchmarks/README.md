@@ -7,9 +7,9 @@ public benchmark, and results from them are not for public claims.
 Rebuild from the repo root (standard library only, deterministic):
 
 ```sh
-python3 matchers/dispatch/benchmarks/build_osrm_sets.py \
+python3 benchmarks/build_osrm_sets.py \
   --source benchmarks/austin_weekday_10k \
-  --out matchers/dispatch/benchmarks
+  --out benchmarks
 ```
 
 | name | regime | window (America/Chicago) | requests | supply_scale | seed | role |
