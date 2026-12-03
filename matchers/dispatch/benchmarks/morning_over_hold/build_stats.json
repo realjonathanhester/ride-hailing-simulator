@@ -1,0 +1,27 @@
+{
+  "name": "morning_over_hold",
+  "role": "holdout",
+  "regime": "oversupplied morning",
+  "seed": 20161002,
+  "source": "benchmarks/austin_weekday_10k",
+  "window_local": "07:00-10:00 America/Chicago",
+  "window_start": 1767790800,
+  "window_end": 1767801600,
+  "lead_seconds": 900,
+  "finish_buffer_seconds": 3600,
+  "source_requests_in_window": 1117,
+  "source_supply_online_in_window_with_lead": 566,
+  "supply_scale": 2.0,
+  "keep_probability": 1.7905102954341987,
+  "copied_shifts": 447,
+  "requests": 1000,
+  "supply": 1013,
+  "supply_per_request_source": 0.5067144136078783,
+  "supply_per_request": 1.013,
+  "requests_by_category": {
+    "REGULAR": 977,
+    "PREMIUM": 11,
+    "SUV": 11,
+    "LUXURY": 1
+  }
+}

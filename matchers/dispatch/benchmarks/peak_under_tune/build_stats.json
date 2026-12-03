@@ -1,0 +1,27 @@
+{
+  "name": "peak_under_tune",
+  "role": "tune",
+  "regime": "undersupplied evening peak",
+  "seed": 20161001,
+  "source": "benchmarks/austin_weekday_10k",
+  "window_local": "18:00-20:00 America/Chicago",
+  "window_start": 1767830400,
+  "window_end": 1767837600,
+  "lead_seconds": 900,
+  "finish_buffer_seconds": 3600,
+  "source_requests_in_window": 1412,
+  "source_supply_online_in_window_with_lead": 830,
+  "supply_scale": 0.5,
+  "keep_probability": 0.35410764872521244,
+  "copied_shifts": 0,
+  "requests": 1000,
+  "supply": 300,
+  "supply_per_request_source": 0.5878186968838527,
+  "supply_per_request": 0.3,
+  "requests_by_category": {
+    "REGULAR": 955,
+    "SUV": 32,
+    "PREMIUM": 9,
+    "LUXURY": 4
+  }
+}
