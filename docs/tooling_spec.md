@@ -82,7 +82,7 @@ Every view has a stable URL, so a link can be pasted into a PR comment.
 | `/supply/{supply_id}?at={epoch}` | Supply view with the timeline and map focused at a time |
 | `/compare` | Run comparison (only with `-compare`) |
 | `/compare/trips/{request_id}` | One trip in both runs, side by side |
-| `/decisions` | Reserved for [matching decisions](#5-matching-decisions) |
+| `/decisions` | Reserved for a matching decisions page ([matching decisions](#5-matching-decisions)); `GET /api/decisions` already serves the list that playback steps through |
 | `/playback` | [Playback](#6-playback) of the whole fleet |
 | `/playback?at={epoch}&speed={n}` | Playback paused at a time, with a speed preselected |
 
@@ -188,9 +188,10 @@ All over completed trips. Dwell time is left out of every ratio, so `dropoff_dwe
   - The path to the pickup is drawn dashed and the path with the rider aboard solid.
   - Markers for the car's location at `assigned_at` (car icon), the origin (pickup, origin icon) and the destination (dropoff, destination icon). See [map icons](#map-icons).
   - A thin grey straight line for the direct origin-to-destination route.
+  - For a forward dispatch, the **current dropoff** icon (an orange pin with a down arrow) at the dropoff of each rider already aboard that the car serves before this request's pickup: the dropoff stops that come before this request's pickup in the plan the car got at `assigned_at`, for riders whose own pickup is not in that plan. A legend under the map names it, and its info window links the rider. `GET /api/trips/{request_id}` lists them as `current_dropoffs` (`request_id`, `lat`, `lng`, `eta_at`; empty when the car goes straight to the pickup).
   - For a canceled trip, the planned pickup route from the last `plan_updated` row before `canceled_at` and the point where the car was at cancellation.
 - **Metrics:**
-  - Every Trips field for the row, grouped as times, distances and assignment, with times as `T+` offsets.
+  - Every Trips field for the row, grouped as times, distances and assignment, with times as `T+` offsets. Each group's heading sits above its own table.
   - Derived: `extra_meters`, `extra_seconds`, `assignment_delay_seconds` and `eta_error_seconds`.
 - **Ridepool:**
   - `ridepool_type` rendered as a token sequence (for example `p0 p1 d1 d0`), with each token labeled by its `request_id`. Labels come from matching the car's pickup and dropoff rows after `assigned_at`.
@@ -238,12 +239,20 @@ All over completed trips. Dwell time is left out of every ratio, so `dropoff_dwe
 - **Paired trips:**
   - When the comparison is paired, a table joins A and B Trips on `request_id`. It shows status in A and B and `wait_seconds_delta`, plus `trip_distance_meters_delta` and `detour_ratio_delta` for trips completed in both.
   - The table can be sorted to find the biggest regressions, and filtered to trips whose status changed.
-  - Each row links to `/compare/trips/{request_id}`, which shows both trip views side by side with linked map zoom.
+  - Each row links to `/compare/trips/{request_id}`, which shows both trip views side by side. The two maps are independent: each pans (drag) and zooms on its own.
+- **Ridepool type breakdown:** the dashboard's Ridepool Type Breakdown table (type, count and share of completed trips) for A and for B, side by side. `GET /api/compare` returns each run's rows as `ridepool_types.a` and `ridepool_types.b`. Only A's types link to the Trips list, which shows run A.
 - **Fleet:** SupplySummary is joined on `supply_id` with per-car deltas of utilization and `total_meters`.
 
 ## 5. Matching decisions
 
-TBD. This section will be specified in a later commit. `/decisions` is reserved for it.
+A **matching decision** is one car being given one request it did not have in its plan before. The viewer derives them from the SupplyEvents log, so every matcher has them:
+
+- Each `plan_updated` row lists the car's whole remaining plan. Every request in the plan that was not in that car's previous plan is one decision, with the row's time and car. A row that adds two requests is two decisions.
+- A request leaves a car's plan when the car drops it off (`dropoff`), when it is taken off the car (`stop_removed`), or when a later `plan_updated` row no longer lists it. Giving it to a car again, the same car or another, is a new decision. A plan row that only drops requests, or re-sends the same plan, is not a decision.
+- A decision is a *forward dispatch* when the plan has dropoffs of riders already aboard (stops for riders whose pickup is not in the plan) before the request's pickup. They are the decision's `current_dropoffs`. It is a *reassignment* when the request's previous decision was for another car (`reassigned_from`).
+- Decisions are ordered by time, then by their order in the log, and numbered from 1.
+
+`GET /api/decisions[?run=b]` returns `{"total": N, "decisions": [...]}`. Each decision has `index`, `at`, `supply_id`, `request_id`, `car` (the car's location in the row), `pickup` and `dropoff` locations, `forward_dispatch`, `current_dropoffs` (`request_id`, `lat`, `lng`, `eta_at`) and, for a reassignment, `reassigned_from`. Playback uses it for its Previous and Next buttons ([Playback](#6-playback)). `/decisions` stays reserved for a page of its own.
 
 ## 6. Playback
 
@@ -264,7 +273,8 @@ TBD. This section will be specified in a later commit. `/decisions` is reserved 
   - An active trip, picked up but not yet dropped off, shows the destination icon at its destination from `pickup_at` until `dropoff_at`.
 - **Info windows:** clicking a car shows its `supply_id`, state and riders aboard, with links to `/supply/{supply_id}?at={now}`. Clicking a request icon shows the request's status and times, with links to `/trips/{request_id}`.
 - **Counters:** the header shows the current `T+` time and local time, riders waiting (open requests) and riding (active trips), and cars in every playback state (zeros included), each with a tooltip. Cars and requests are read at the same instant with the same half-open `[start, end)` rule; at the very end of the run they are read just before it, so a final dropoff counts on both sides.
-- **Legend:** below the counters, the car state colors (plus pooled) and the pickup and drop-off icons.
+- **Legend:** below the counters, the car state colors (plus pooled), the pickup and drop-off icons, and the colors of the selected [matching decision](#5-matching-decisions).
+- **Decision stepping:** *Previous decision* and *Next decision* buttons move the playhead to the time of the previous or next matching decision. With a decision selected and the playhead still at its time they step through the list one decision at a time, so several decisions at the same second are visited one by one. Otherwise they go to the nearest decision before or after the playhead. A line shows the current step, for example `Decision 12 of 340 · T+1607 · car ... · request ...`, with the reassignment and forward dispatch notes. The selected decision is highlighted: a ring labeled with the car, a ring on the pickup and on the dropoff it was assigned, the current dropoff icon for each dropoff the car serves first, and a dashed line along car, current dropoffs, pickup and dropoff. The map frames them. The ring follows the car while the playback runs. Scrubbing or jumping to a time clears the highlight. The URL keeps `&decision=N`.
 - **Initial view:** the map fits the 5th to 95th percentile of pickup and drop-off points in the first hour of the run, so a few far-out trips don't zoom it out.
 - **Compare:** with `-compare`, a run selector (A or B) switches which run is played. Side-by-side synchronized playback of A and B is future work.
 - **Without a maps key:** the page still has the controls and counters, and the map is replaced by the usual notice.
@@ -280,15 +290,16 @@ TBD. This section will be specified in a later commit. `/decisions` is reserved 
 
 ## Map icons
 
-Every map uses the same three small inline SVG icons, drawn for this project and embedded in the binary:
+Every map uses the same small inline SVG icons, drawn for this project and embedded in the binary:
 
 | Icon | Meaning | Used on |
 |---|---|---|
 | Person with a hand raised | A request origin (pickup) | Trip view, supply view, playback |
 | Checkered flag | A request destination (dropoff) | Trip view, supply view, playback |
 | Top-down car, rotated to its heading and colored by state | A car | Trip view (car at assignment and at cancellation), supply view (`?at=`), playback |
+| Orange pin with a down arrow | A current dropoff: a dropoff the car serves before a new request's pickup (forward dispatch) | Trip view and compare trip view, playback (selected decision) |
 
-With a Map ID they're advanced-marker content; without one they're classic marker icons. Icons are anchored at the point they mark: the person's feet, the flag pole's base and the car's center.
+With a Map ID they're advanced-marker content; without one they're classic marker icons. Icons are anchored at the point they mark: the person's feet, the flag pole's base, the pin's tip and the car's center.
 
 Google's own POI and transit icons are hidden (`clickableIcons: false`, and on raster maps a style that turns off `poi` and `transit` label icons) so they can't be mistaken for request icons; with a Map ID, hide them in the map style. In playback, when a car has a row exactly at the playhead, the segment starting there wins, so a pickup at T+0 shows the car as on trip next to its flag.
 

@@ -193,6 +193,12 @@ const icons = {
     <rect x="4.5" y="2" width="2.6" height="32" rx="1" fill="#333"/>
     <g transform="translate(7 3)"><rect width="18" height="13.5" fill="#fff" stroke="#222" stroke-width="1"/>
     ${[0, 1, 2].map(row => [0, 1, 2, 3].map(col => (row + col) % 2 ? "" : `<rect x="${col * 4.5}" y="${row * 4.5}" width="4.5" height="4.5" fill="#222"/>`).join("")).join("")}</g></svg>`,
+  // A pin with a down arrow: the dropoff a car with riders aboard is heading to before it reaches a new pickup.
+  current_dropoff: () => `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36">
+    <ellipse cx="14" cy="34" rx="5" ry="1.4" fill="#000" opacity=".25"/>
+    <path d="M14 33C8 24 3.5 19.5 3.5 13.5a10.5 10.5 0 0 1 21 0C24.5 19.5 20 24 14 33z" fill="#f08c00" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="14" cy="13.5" r="6.2" fill="#fff"/>
+    <path d="M14 8.5v7M10.6 12.8 14 16.4l3.4-3.6" fill="none" stroke="#b35c00" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   car: (color = "#1e66d0") => `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="34" viewBox="0 0 22 34">
     <rect x="2" y="2" width="18" height="30" rx="6" fill="${color}" stroke="#fff" stroke-width="1.5"/>
     <path d="M5 10q6-4 12 0l-1 5H6z" fill="#cfe3ff" stroke="#123" stroke-width=".6"/>
@@ -200,7 +206,7 @@ const icons = {
     <rect x="4" y="2.8" width="4" height="2" rx="1" fill="#fff6b0"/><rect x="14" y="2.8" width="4" height="2" rx="1" fill="#fff6b0"/>
     <rect x="4.5" y="29.4" width="3.5" height="1.6" rx=".8" fill="#ff5a5a"/><rect x="14" y="29.4" width="3.5" height="1.6" rx=".8" fill="#ff5a5a"/></svg>`,
 };
-const iconAnchors = { origin: [14, 34], destination: [6, 34], car: [11, 17] };
+const iconAnchors = { origin: [14, 34], destination: [6, 34], current_dropoff: [14, 34], car: [11, 17] };
 const svgURL = svg => "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg);
 function carColor(state, riders) { return state === "on_trip" && riders >= 2 ? "#17602f" : stateColors[state] || "#444"; }
 // Equirectangular meters, used to ignore tiny polyline jogs when pointing the car.
@@ -443,6 +449,11 @@ function rowCell(row, column) {
 }
 
 // ---------- Views ----------
+// The trips list shows run A only, so only run A's types link to it.
+function ridepoolBreakdownTable(types, { linked = true } = {}) {
+  return `<table><tr><th>Ridepool Type</th><th>Count</th><th>Share</th></tr>${types.map(r =>
+    `<tr><td>${linked ? `<a href="/trips?ridepool_type=${encodeURIComponent(r.ridepool_type)}">${escapeHTML(r.ridepool_type)}</a>` : escapeHTML(r.ridepool_type)}</td><td class="number">${r.count}</td><td class="number">${fmt(r.share)}</td></tr>`).join("")}</table>`;
+}
 async function dashboardView() {
   const d = await api("/api/dashboard");
   const m = Object.fromEntries(d.metrics.map(x => [x.name, x.value]));
@@ -466,8 +477,7 @@ async function dashboardView() {
     <div class="grid">${groups.map(g => `<section><h2>${escapeHTML(label(g))}</h2>${metricTable(d.metrics.filter(x => x.group === g))}</section>`).join("")}</div>
     <h2>Distributions</h2><div class="grid">${Object.entries(d.distributions).map(([name, buckets]) =>
       `<section><strong>${labelHTML(name)}</strong>${histogramHTML(buckets)}</section>`).join("")}</div>
-    <h2>Ridepool Type Breakdown</h2><table><tr><th>Ridepool Type</th><th>Count</th><th>Share</th></tr>${d.ridepool_types.map(r =>
-      `<tr><td><a href="/trips?ridepool_type=${encodeURIComponent(r.ridepool_type)}">${escapeHTML(r.ridepool_type)}</a></td><td class="number">${r.count}</td><td class="number">${fmt(r.share)}</td></tr>`).join("")}</table>
+    <h2>Ridepool Type Breakdown</h2>${ridepoolBreakdownTable(d.ridepool_types)}
     <h2>Requests and Supply over Time (60 s buckets)</h2><table><tr><th>Time</th><th>Open Requests</th><th>Cars by State</th></tr>${d.timeline.map(p =>
       `<tr><td>${offset(p.at, "compact")}</td><td class="number">${p.open_requests}</td><td>${Object.entries(p.cars_by_state).map(([s, n]) => `${label(s)}: ${n}`).join(", ")}</td></tr>`).join("")}</table>
     ${lastPoint ? "" : "<p>No timeline.</p>"}`;
@@ -490,17 +500,26 @@ async function tripsView(query) {
     { status: query.get("status") || "", ridepool_type: query.get("ridepool_type") || "", cancel_reason: query.get("cancel_reason") || "" });
 }
 
+const legendIcon = kind => `<img alt="" src="${svgURL(icons[kind]())}" height="18">`;
+function tripLegend(v) {
+  const entry = (kind, text, hint) => `<span title="${escapeHTML(hint)}">${legendIcon(kind)} ${escapeHTML(text)}</span>`;
+  return [entry("origin", "Pickup", "Where this rider is picked up"), entry("destination", "Dropoff", "Where this rider is dropped off"),
+    ...(v.current_dropoffs.length ? [entry("current_dropoff", "Current dropoff",
+      "A dropoff the assigned car was already heading to, for a rider aboard, before it goes to this rider's pickup (forward dispatch)")] : [])].join(" ");
+}
 function tripSection(v, mapID) {
   const t = v.trip;
-  const group = (title, fields) => `<h2>${title}</h2><table>${fields.map(f =>
-    `<tr><td>${labelHTML(f)}</td><td class="number">${f === "supply_id" ? supplyLink(t[f]) : isTimeField(f) ? offset(t[f]) : fmt(t[f])}</td></tr>`).join("")}</table>`;
+  // Each heading shares a <section> with its table, so the grid lays them out as one cell.
+  const group = (title, fields) => `<section><h2>${title}</h2><table>${fields.map(f =>
+    `<tr><td>${labelHTML(f)}</td><td class="number">${f === "supply_id" ? supplyLink(t[f]) : isTimeField(f) ? offset(t[f]) : fmt(t[f])}</td></tr>`).join("")}</table></section>`;
   return `<h1>${escapeHTML(t.request_id)} <small>${escapeHTML(t.status)}</small> ${v.shared ? '<span class="badge">shared</span>' : ""}</h1>
     <div id="${mapID}" class="map"></div>
+    <div class="trip-legend">${tripLegend(v)}</div>
     <p>Ridepool: ${v.ridepool.map(tok => `<span class="token" title="${escapeHTML(tok.request_id)}">${tok.token} ${tok.link ? `<a href="${tok.link}">${escapeHTML(tok.request_id)}</a>` : "(this trip)"}</span>`).join("") || "none"}</p>
     <p>${v.supply_link ? `<a href="${v.supply_link}">Supply view at assignment</a>` : "No car assigned"}
       ${v.earlier_supply_ids.length ? ` · Earlier cars: ${v.earlier_supply_ids.map(supplyLink).join(", ")}` : ""}
       ${v.compare_link ? ` · <a href="${v.compare_link}">Compare runs</a>` : ""}</p>
-    <div class="grid">
+    <div class="grid trip-grid">
       ${group("Times", ["requested_at", "first_assigned_at", "assigned_at", "driver_arrived_at", "pickup_at", "dropoff_at", "canceled_at", "wait_seconds", "trip_duration_seconds", "direct_duration_seconds", "eta_at_assignment_seconds"])}
       ${group("Distances", ["trip_distance_meters", "direct_distance_meters", "pickup_distance_meters", "detour_ratio"])}
       ${group("Assignment", ["supply_id", "reassign_count", "ridepool_type", "max_co_riders", "num_requested_seats", "cancel_reason"])}
@@ -520,6 +539,8 @@ async function drawTripMap(v, element) {
   addIcon(map, v.car_at_cancellation, "car", { color: stateColors.idle, title: "Car at cancellation", info: infoHTML(t, "Canceled", t.canceled_at) });
   addIcon(map, v.origin, "origin", { title: "Pickup", info: infoHTML(t, "Pickup", t.pickup_at || t.driver_arrived_at) });
   addIcon(map, v.destination, "destination", { title: "Dropoff", info: infoHTML(t, "Dropoff", t.dropoff_at) });
+  v.current_dropoffs.forEach(stop => addIcon(map, stop, "current_dropoff", { title: `Current dropoff of ${stop.request_id}`,
+    info: `<div class="info"><strong>Current dropoff</strong><br>Rider ${tripLink(stop.request_id)} is aboard; the car goes here before this rider's pickup.<br>Planned ${offset(stop.eta_at)}</div>` }));
   fit(map);
   return map;
 }
@@ -596,6 +617,8 @@ async function compareView() {
        <td class="number ${verdictClass(m.verdict)}">${fmt(m.delta)}</td><td class="number ${verdictClass(m.verdict)}">${m.percent_delta === null ? "n/a" : m.percent_delta.toFixed(1) + "%"}</td></tr>`).join("")}</table>
     <h2>Distributions <small>(A blue, B orange)</small></h2><div class="grid">${Object.entries(c.distributions).map(([name, d]) =>
       `<section><strong>${labelHTML(name)}</strong>${histogramHTML(d.a, d.b)}</section>`).join("")}</div>
+    <h2>Ridepool Type Breakdown</h2><div class="side-by-side"><section><strong>A (baseline)</strong>${ridepoolBreakdownTable(c.ridepool_types.a)}</section>
+      <section><strong>B (candidate)</strong>${ridepoolBreakdownTable(c.ridepool_types.b, { linked: false })}</section></div>
     <h2>Fleet</h2><table><tr><th>Car</th><th>Utilization A</th><th>B</th><th>Delta</th><th>Total (m) A</th><th>B</th><th>Delta</th></tr>${c.fleet.map(f =>
       `<tr><td>${supplyLink(f.supply_id)}</td><td class="number">${fmt(f.utilization_a)}</td><td class="number">${fmt(f.utilization_b)}</td><td class="number">${fmt(f.utilization_delta)}</td>
        <td class="number">${fmt(f.total_meters_a)}</td><td class="number">${fmt(f.total_meters_b)}</td><td class="number">${fmt(f.total_meters_delta)}</td></tr>`).join("")}</table>
@@ -613,14 +636,10 @@ async function compareTripView(id) {
   const v = await api(`/api/compare/trips/${encodeURIComponent(id)}`);
   app.innerHTML = `<div class="side-by-side"><section><h2>A (baseline)</h2>${tripSection(v.a, "map-a")}</section>
     <section><h2>B (candidate)</h2>${tripSection(v.b, "map-b")}</section></div>`;
-  const [a, b] = await Promise.all([drawTripMap(v.a, document.getElementById("map-a")), drawTripMap(v.b, document.getElementById("map-b"))]);
-  if (a && b) {
-    let syncing = false;
-    const link = (from, to) => from.addListener("bounds_changed", () => {
-      if (syncing) return; syncing = true; to.setCenter(from.getCenter()); to.setZoom(from.getZoom()); syncing = false;
-    });
-    link(a, b); link(b, a);
-  }
+  // The two maps are independent: each one pans and zooms on its own. (They used to
+  // copy each other's center and zoom on bounds_changed. That event fires after the
+  // fact, so each copy triggered the other map's event and pulled a dragged map back.)
+  await Promise.all([drawTripMap(v.a, document.getElementById("map-a")), drawTripMap(v.b, document.getElementById("map-b"))]);
 }
 
 // ---------- Playback ----------
@@ -633,11 +652,14 @@ const playbackHints = {
   on_trip: "At least one rider aboard (dark green: two or more)", repositioning: "Empty, driving to a spot its driver chose",
   going_offline: "Finishing its plan before going offline at the end of its shift",
 };
+const highlightColors = { car: "#d6006f", stop: "#ff9800" };
 function playbackLegend() {
   const icon = svg => `<img alt="" src="${svgURL(svg)}" height="18">`;
   return playbackStates.map(s => `<span title="${escapeHTML(playbackHints[s])}"><span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))}</span>`).join(" ") +
     ` <span title="${escapeHTML(playbackHints.on_trip)}"><span class="swatch" style="background:${carColor("on_trip", 2)}"></span>Pooled</span>` +
-    ` · <span title="A waiting rider's pickup point">${icon(icons.origin())} Pickup</span> <span title="Where a rider aboard is going">${icon(icons.destination())} Drop-off</span>`;
+    ` · <span title="A waiting rider's pickup point">${icon(icons.origin())} Pickup</span> <span title="Where a rider aboard is going">${icon(icons.destination())} Drop-off</span>` +
+    ` · <span title="Shown with Previous and Next decision: the car given the request, and the pickup and dropoff it was assigned">Selected decision: <span class="swatch ring" style="border-color:${highlightColors.car}"></span>car <span class="swatch ring" style="border-color:${highlightColors.stop}"></span>pickup and dropoff,` +
+    ` ${icon(icons.current_dropoff())} the dropoff the car is heading to first (forward dispatch)</span>`;
 }
 // Fit the map to where most riders are: the 5th to 95th percentile of all
 // pickup and drop-off points, so a few far-out trips don't zoom it out.
@@ -655,6 +677,11 @@ async function playbackView(query) {
   let now = Math.min(Math.max(Number(query.get("at")) || start, start), end);
   let speed = [1, 10, 60, 300].includes(Number(query.get("speed"))) ? Number(query.get("speed")) : 60;
   let playing = false;
+  // Matching decisions, in time order (see docs/tooling_spec.md section 5). selected indexes this list.
+  const decisions = (await api(`/api/decisions?run=${runKey}`)).decisions;
+  let selected = null;
+  const wantedDecision = Number(query.get("decision")) - 1;
+  if (wantedDecision >= 0 && wantedDecision < decisions.length) { selected = wantedDecision; now = decisions[selected].at; }
   app.innerHTML = `<h1>Playback</h1>
     <div class="playback-controls">
       <button id="pb-play">Play</button>
@@ -663,6 +690,11 @@ async function playbackView(query) {
       <form id="pb-jump"><input id="pb-jump-input" placeholder="T+600, 17:30 or 2026-01-07 17:30" title="A T+ offset, an epoch, or a local time (HH:MM[:SS], optionally with YYYY-MM-DD) in ${escapeHTML(displayTimezone())}" size="26"><button>Go</button></form>
       ${config.compare_enabled ? `<label>Run <select id="pb-run"><option value="a">A</option><option value="b">B</option></select></label>` : ""}
     </div>
+    <div class="playback-decisions">
+      <button id="pb-prev" title="Jump to the previous matching decision">&#9664; Previous decision</button>
+      <button id="pb-next" title="Jump to the next matching decision">Next decision &#9654;</button>
+      <span id="pb-decision" class="muted"></span>
+    </div>
     <div class="playback-times">
       <span id="pb-time"></span>
       <span id="pb-range" class="muted">${escapeHTML(localCompact(start))} – ${escapeHTML(localFull(end))}</span>
@@ -670,7 +702,7 @@ async function playbackView(query) {
     <div id="pb-counters" class="playback-counters"></div>
     <div class="playback-legend">${playbackLegend()}</div>
     <div id="playback-map" class="map tall"></div>`;
-  if (config.compare_enabled) { const sel = document.getElementById("pb-run"); sel.value = runKey; sel.onchange = () => navigate(`/playback?run=${sel.value}&at=${Math.round(now)}&speed=${speed}`); }
+  if (config.compare_enabled) { const sel = document.getElementById("pb-run"); sel.value = runKey; sel.onchange = () => navigate(`/playback?run=${sel.value}&at=${Math.round(now)}&speed=${speed}`); } // decisions are per run, so none stays selected
   const map = await makeMap(document.getElementById("playback-map"));
 
   // Windows of timeline data keyed by their start; prefetched ahead of the playhead.
@@ -683,8 +715,53 @@ async function playbackView(query) {
   }
   for (const key of windows.keys()) if (Math.abs(key - windowStart(now)) > 2 * windowSeconds) windows.delete(key);
 
-  const cars = new Map(), requestMarkers = new Map(), tracks = new Map();
+  const cars = new Map(), requestMarkers = new Map(), tracks = new Map(), carPoints = new Map();
   let fitted = false;
+
+  // Highlight of the selected decision: rings with labels on the car, the pickup and
+  // the dropoff it was assigned, the car's current dropoffs, and a dashed line along the plan.
+  let highlight = null;
+  function ring(point, text, color) {
+    if (config.google_maps_map_id && google.maps.marker) {
+      const content = document.createElement("div");
+      content.className = "rhs-ring";
+      content.style.borderColor = color;
+      content.innerHTML = `<span style="background:${color}">${escapeHTML(text)}</span>`;
+      content.style.transform = "translateY(50%)";
+      const marker = new google.maps.marker.AdvancedMarkerElement({ map, position: point, content, zIndex: 1000 });
+      marker.__kind = "advanced";
+      return marker;
+    }
+    return new google.maps.Marker({ map, position: point, zIndex: 1000, clickable: false,
+      icon: { path: google.maps.SymbolPath.CIRCLE, scale: 22, strokeColor: color, strokeWeight: 4, strokeOpacity: 1, fillOpacity: 0, labelOrigin: new google.maps.Point(0, -2.6) },
+      label: { text, color: "#000", fontWeight: "bold", fontSize: "12px", className: "rhs-ring-label" } });
+  }
+  function setRingPosition(marker, point) { if (marker.__kind === "advanced") marker.position = point; else marker.setPosition(point); }
+  function clearHighlight() {
+    if (!highlight) return;
+    highlight.markers.forEach(removeIcon);
+    highlight.line.setMap(null);
+    highlight = null;
+  }
+  function showHighlight(d) {
+    clearHighlight();
+    const car = carPoints.get(d.supply_id) || d.car;
+    const stops = d.current_dropoffs.map(stop => ({ lat: stop.lat, lng: stop.lng }));
+    const markers = [ring(car, `Car ${d.supply_id}`, highlightColors.car), ring(d.pickup, `Pickup ${d.request_id}`, highlightColors.stop),
+      ring(d.dropoff, `Dropoff ${d.request_id}`, highlightColors.stop)];
+    markers.carRing = markers[0];
+    d.current_dropoffs.forEach(stop => markers.push(addIcon(map, stop, "current_dropoff", { title: `Current dropoff of ${stop.request_id}`, extend: false })));
+    markers.push(addIcon(map, d.dropoff, "destination", { title: `Dropoff of ${d.request_id}`, extend: false }));
+    const path = [car, ...stops, d.pickup, d.dropoff].map(p => ({ lat: p.lat, lng: p.lng }));
+    const line = new google.maps.Polyline({ path, map, strokeColor: highlightColors.car, strokeOpacity: 0, zIndex: 999,
+      icons: [{ icon: { path: "M 0,-1 0,1", strokeOpacity: 1, scale: 2.5, strokeColor: highlightColors.car }, offset: "0", repeat: "10px" }] });
+    highlight = { markers, line, decision: d };
+    // Frame the whole assignment (not closer than zoom 15).
+    const bounds = new google.maps.LatLngBounds();
+    path.forEach(p => bounds.extend(p));
+    map.fitBounds(bounds, 90);
+    google.maps.event.addListenerOnce(map, "idle", () => { if (map.getZoom() > 15) map.setZoom(15); });
+  }
   async function render() {
     const t = Math.round(now);
     const data = await fetchWindow(windowStart(now));
@@ -708,6 +785,7 @@ async function playbackView(query) {
       const rotation = trackHeading(tracks.get(car.supply_id), p, now, path, f, stopped), color = carColor(seg.state, seg.riders_aboard);
       byState[seg.state] = (byState[seg.state] || 0) + 1;
       liveCars.add(car.supply_id);
+      carPoints.set(car.supply_id, p);
       const info = () => `<div class="info"><strong>${supplyLink(car.supply_id)}</strong><br>${escapeHTML(label(seg.state))}, riders aboard ${seg.riders_aboard}<br>
         <a href="/supply/${encodeURIComponent(car.supply_id)}?at=${Math.round(now)}">Supply view at ${offset(Math.round(now))}</a></div>`;
       if (!map) continue;
@@ -730,10 +808,21 @@ async function playbackView(query) {
         requestMarkers.set(key, addIcon(map, kind === "origin" ? r.origin : r.destination, kind, { title: r.request_id, info, extend: false }));
       }
     }
+    for (const id of carPoints.keys()) if (!liveCars.has(id)) carPoints.delete(id);
+    if (map) {
+      const d = selected === null ? null : decisions[selected];
+      if (!d) clearHighlight();
+      else {
+        if (!highlight || highlight.decision !== d) showHighlight(d);
+        const point = carPoints.get(d.supply_id);
+        if (point) setRingPosition(highlight.markers.carRing, point);
+      }
+    }
     for (const id of tracks.keys()) if (!liveCars.has(id)) tracks.delete(id);
     for (const [id, m] of cars) if (!liveCars.has(id)) { removeIcon(m); cars.delete(id); }
     for (const [key, m] of requestMarkers) if (!liveRequests.has(key)) { removeIcon(m); requestMarkers.delete(key); }
-    if (map && !fitted) { fitActivity(map, await api(`/api/playback?run=${runKey}&from=${start}&to=${end}`)); fitted = true; }
+    if (map && !fitted) { if (selected === null) fitActivity(map, await api(`/api/playback?run=${runKey}&from=${start}&to=${end}`)); fitted = true; } // a selected decision fits the map to itself
+    updateDecisionControls();
     document.getElementById("pb-time").innerHTML = offset(t);
     document.getElementById("pb-slider").value = t;
     document.getElementById("pb-slider").title = timeText(t);
@@ -742,7 +831,38 @@ async function playbackView(query) {
       `Riders: ${counter(`waiting ${open}`, playbackHints.waiting)} · ${counter(`riding ${active}`, playbackHints.riding)}` +
       ` &nbsp;|&nbsp; Cars: ` + playbackStates.map(s => counter(`<span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))} ${byState[s]}`, playbackHints[s])).join(" · ");
   }
-  function syncURL() { history.replaceState(null, "", `/playback?${runKey === "b" ? "run=b&" : ""}at=${Math.round(now)}&speed=${speed}`); }
+  // Previous and Next step by index while the playhead is at the selected decision's
+  // time. Otherwise (nothing selected, or the playhead has moved) they go by time.
+  const atSelected = () => selected !== null && Math.round(now) === decisions[selected].at;
+  function previousDecision() {
+    if (atSelected()) return selected - 1;
+    for (let k = decisions.length - 1; k >= 0; k--) if (decisions[k].at < now) return k;
+    return -1;
+  }
+  function nextDecision() {
+    if (atSelected()) return selected + 1 < decisions.length ? selected + 1 : -1;
+    // With nothing selected, a decision exactly at the playhead is the next one (the run's first starts at its beginning).
+    return decisions.findIndex(d => selected === null ? d.at >= now : d.at > now);
+  }
+  function updateDecisionControls() {
+    document.getElementById("pb-prev").disabled = previousDecision() < 0;
+    document.getElementById("pb-next").disabled = nextDecision() < 0;
+    const d = selected === null ? null : decisions[selected];
+    document.getElementById("pb-decision").innerHTML = !d
+      ? `Decision &ndash; of ${decisions.length}: step through each car and request pairing the matcher chose`
+      : `<strong>Decision ${d.index} of ${decisions.length}</strong> &middot; ${offset(d.at, "compact")} &middot; car ${supplyLink(d.supply_id)} &middot; request ${tripLink(d.request_id)}` +
+        (d.reassigned_from ? ` &middot; reassigned from ${supplyLink(d.reassigned_from)}` : "") +
+        (d.forward_dispatch ? ` &middot; forward dispatch: first drops off ${d.current_dropoffs.map(stop => tripLink(stop.request_id)).join(", ")}` : "");
+  }
+  function selectDecision(k) {
+    if (k < 0 || k >= decisions.length) return;
+    selected = k;
+    now = decisions[k].at;
+    render(); if (!playing) syncURL();
+  }
+  function syncURL() {
+    history.replaceState(null, "", `/playback?${runKey === "b" ? "run=b&" : ""}at=${Math.round(now)}&speed=${speed}${selected !== null ? `&decision=${selected + 1}` : ""}`);
+  }
   function setPlaying(on) {
     playing = on;
     document.getElementById("pb-play").textContent = on ? "Pause" : "Play";
@@ -762,7 +882,10 @@ async function playbackView(query) {
   function highlightSpeed() { document.querySelectorAll(".pb-speed").forEach(b => b.classList.toggle("active", Number(b.dataset.speed) === speed)); }
   document.getElementById("pb-play").onclick = () => { if (now >= end) now = start; setPlaying(!playing); };
   document.querySelectorAll(".pb-speed").forEach(b => b.onclick = () => { speed = Number(b.dataset.speed); highlightSpeed(); if (!playing) syncURL(); });
-  document.getElementById("pb-slider").oninput = e => { now = Number(e.target.value); render(); if (!playing) syncURL(); };
+  document.getElementById("pb-prev").onclick = () => selectDecision(previousDecision());
+  document.getElementById("pb-next").onclick = () => selectDecision(nextDecision());
+  // Scrubbing or jumping to a time leaves the decision highlight.
+  document.getElementById("pb-slider").oninput = e => { now = Number(e.target.value); selected = null; render(); if (!playing) syncURL(); };
   document.getElementById("pb-jump").onsubmit = e => {
     e.preventDefault();
     const text = document.getElementById("pb-jump-input").value.trim();
@@ -770,6 +893,7 @@ async function playbackView(query) {
     document.getElementById("pb-jump-input").classList.toggle("invalid", target === null);
     if (target === null) return;
     now = Math.min(Math.max(target, start), end);
+    selected = null;
     render(); if (!playing) syncURL();
   };
   highlightSpeed();
