@@ -69,9 +69,13 @@ type TripView struct {
 	CarAtCancellation *model.Location     `json:"car_at_cancellation"`
 	Origin            model.Location      `json:"origin"`
 	Destination       model.Location      `json:"destination"`
-	SupplyLink        string              `json:"supply_link"`
-	EarlierSupplyIDs  []string            `json:"earlier_supply_ids"`
-	CompareLink       string              `json:"compare_link,omitempty"`
+	// CurrentDropoffs are the dropoffs of riders already aboard that the final
+	// car serves before this request's pickup (forward dispatch); empty when
+	// the car goes straight to the pickup.
+	CurrentDropoffs  []CurrentDropoff `json:"current_dropoffs"`
+	SupplyLink       string           `json:"supply_link"`
+	EarlierSupplyIDs []string         `json:"earlier_supply_ids"`
+	CompareLink      string           `json:"compare_link,omitempty"`
 }
 
 func diff(row Row, a, b string) *float64 {
@@ -89,7 +93,7 @@ func (r *Run) TripView(requestID string) (TripView, bool) {
 	if !ok {
 		return TripView{}, false
 	}
-	view := TripView{Trip: trip, Derived: map[string]*float64{}, Ridepool: []RidepoolToken{}, Path: []PathSegment{}, EarlierSupplyIDs: []string{}}
+	view := TripView{Trip: trip, Derived: map[string]*float64{}, Ridepool: []RidepoolToken{}, Path: []PathSegment{}, EarlierSupplyIDs: []string{}, CurrentDropoffs: []CurrentDropoff{}}
 	co, _ := integer(trip, "max_co_riders")
 	view.Shared = co > 0
 	view.Derived["extra_meters"] = diff(trip, "trip_distance_meters", "direct_distance_meters")
@@ -136,6 +140,7 @@ func (r *Run) TripView(requestID string) (TripView, bool) {
 	}
 	if assignmentRow >= 0 {
 		view.CarAtAssignment = location(r.Events[rows[assignmentRow]])
+		view.CurrentDropoffs = currentDropoffs(parsePlan(r.Events[rows[assignmentRow]]["plan"]), requestID)
 		numbers := map[string]int{requestID: 0}
 		next := 1
 		aboard := false

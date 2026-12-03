@@ -206,6 +206,31 @@ func TestCompareShowsPairedRunsAndSettingsDiff(t *testing.T) {
 	assertEquals(t, strconv.Itoa(get(t, server.URL+"/api/compare/trips", nil)), "200")
 }
 
+func TestCompareListsRidepoolTypesOfBothRuns(t *testing.T) {
+	server := serve(t, viewer.Config{
+		Run:     simulateForViewer(t, "base_default", "one_car_at_kezar_stadium", "simple_pool"),
+		Compare: simulateForViewer(t, "pooling_enabled", "one_car_at_kezar_stadium", "simple_pool"),
+	})
+	var comparison struct {
+		RidepoolTypes map[string][]struct {
+			RidepoolType string `json:"ridepool_type"`
+			Count        int    `json:"count"`
+		} `json:"ridepool_types"`
+	}
+	get(t, server.URL+"/api/compare", &comparison)
+	for _, run := range []string{"a", "b"} {
+		var dashboard viewer.Dashboard
+		get(t, server.URL+"/api/dashboard?run="+run, &dashboard)
+		if len(comparison.RidepoolTypes[run]) == 0 || len(comparison.RidepoolTypes[run]) != len(dashboard.RidepoolTypes) {
+			t.Fatalf("run %s: compare lists %d ridepool types, its dashboard %d", run, len(comparison.RidepoolTypes[run]), len(dashboard.RidepoolTypes))
+		}
+		for i, want := range dashboard.RidepoolTypes {
+			got := comparison.RidepoolTypes[run][i]
+			assertEquals(t, got.RidepoolType+" "+strconv.Itoa(got.Count), want.RidepoolType+" "+strconv.Itoa(want.Count))
+		}
+	}
+}
+
 func TestCompareRefusesPerTripViewWhenNotPaired(t *testing.T) {
 	server := serve(t, viewer.Config{
 		Run:     simulateForViewer(t, "base_default", "one_car_at_kezar_stadium", "single_trip"),
@@ -236,7 +261,7 @@ func TestPagesWorkWithoutMapsKey(t *testing.T) {
 		t.Errorf("maps should be disabled without a key")
 	}
 	assertEquals(t, strconv.Itoa(get(t, server.URL+"/trips/kezar_stadium_to_coit_tower", nil)), "200")
-	assertEquals(t, strconv.Itoa(get(t, server.URL+"/api/decisions", nil)), "501") // placeholder
+	assertEquals(t, strconv.Itoa(get(t, server.URL+"/api/decisions", nil)), "200")
 }
 
 func fetchBody(t *testing.T, url, encoding string) (*http.Response, []byte) {

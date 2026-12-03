@@ -347,9 +347,14 @@ func (s *Server) handleCompareTrip(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]TripView{"a": a, "b": b})
 }
 
+// handleDecisions lists the run's matching decisions in time order.
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{"status": "not_implemented",
-		"message": "Matching decisions are TBD; see docs/tooling_spec.md section 5."})
+	run, ok := s.run(w, r)
+	if !ok {
+		return
+	}
+	decisions := run.Decisions()
+	writeJSON(w, http.StatusOK, map[string]any{"total": len(decisions), "decisions": decisions})
 }
 
 func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {

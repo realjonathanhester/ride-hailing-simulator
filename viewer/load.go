@@ -93,6 +93,8 @@ type Run struct {
 	requestIndex  map[string]*requestFacts
 	playbackOnce  sync.Once
 	playbackCache *playbackIndex
+	decisionsOnce sync.Once
+	decisionList  []Decision
 }
 
 // requestFacts is what every plan in the supply event log says about one request.
