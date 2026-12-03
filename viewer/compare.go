@@ -47,6 +47,8 @@ type Comparison struct {
 	Metrics         []MetricDelta                  `json:"metrics"`
 	Distributions   map[string]map[string][]Bucket `json:"distributions"`
 	Fleet           []SupplyDelta                  `json:"fleet"`
+	// RidepoolTypes are each run's dashboard ridepool type breakdown.
+	RidepoolTypes map[string][]RidepoolCount `json:"ridepool_types"`
 }
 
 func subtract(a, b *float64) *float64 {
@@ -101,6 +103,7 @@ func Compare(a, b *Run) Comparison {
 		}
 		c.Metrics = append(c.Metrics, row)
 	}
+	c.RidepoolTypes = map[string][]RidepoolCount{"a": dashboardA.RidepoolTypes, "b": dashboardB.RidepoolTypes}
 	for _, name := range []string{"wait_seconds", "detour_ratio", "utilization"} {
 		c.Distributions[name] = map[string][]Bucket{"a": dashboardA.Distributions[name], "b": dashboardB.Distributions[name]}
 	}
