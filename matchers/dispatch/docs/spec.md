@@ -271,7 +271,7 @@ g   = clip( (ρ_ref / ρ)^γ , g_min, g_max )      (ρ = 0 → g_max)
 c_d_eff = c_d · g
 ```
 
-Defaults: `R = supply_radius_meters = 1500`, `T_soon = supply_soon_seconds = 300`, `busy_soon_weight = 0.5`, `H_obs = demand_history_seconds = 900`, `T_fwd = demand_horizon_seconds = 900`, `ρ_ref = 1.0`, `γ = 1.0`, `g_min = 0.25`, `g_max = 4.0`. Scarce supply (ρ < 1) raises `c_d_eff` (cut deadhead, keep idle cars free). Plenty of supply lowers it toward rider convenience. Counts use the grid only, so supply context is free. With pooling, `S` becomes open seats rather than cars; the formula is unchanged. `c_d = 0` (no supply scaling matters) gives pure nearest-ETA, greedy-equivalent choices.
+Defaults: `R = supply_radius_meters = 1500`, `T_soon = supply_soon_seconds = 300`, `busy_soon_weight = 0.5`, `H_obs = demand_history_seconds = 900`, `T_fwd = demand_horizon_seconds = 900`, `ρ_ref = 1.0`, `γ = 1.0`, `g_min = 0.25`, `g_max = 1.0`. At the default cap, scarce local supply no longer values deadhead above rider wait; it only stops discounting driver time. Plenty of supply still lowers `c_d_eff` toward rider convenience. A higher `supply_scale_max` (for example 2 or 4) would let `g` rise further when ρ is low. Counts use the grid only, so supply context is free. With pooling, `S` becomes open seats rather than cars; the formula is unchanged. `c_d = 0` (no supply scaling matters) gives pure nearest-ETA, greedy-equivalent choices.
 
 **Worked example.** Idle car 300 s from pickup (W = 300, D = 300). Busy car finishing in 240 s, 90 s from its dropoff to the pickup (W = 330, D = 90). Extra wait is 30 s, under the 600 s time cap. With `v_r = $20 / hour` and `c_d = $6 / hour`:
 
@@ -286,7 +286,7 @@ Busy wins iff `110 + 9g < 100 + 30g`, i.e. `g > 10/21 ≈ 0.476` (the same thres
 |---|---|---|---|---|---|
 | 4.0 (plentiful) | 0.25 | $1.50/h | $1.7917 | $1.8708 | idle car |
 | 1.0 | 1.0 | $6.00/h | $2.1667 | $1.9833 | forward dispatch |
-| 0.5 (scarce) | 2.0 | $12.00/h | $2.6667 | $2.1333 | forward dispatch |
+| 0.5 (scarce) | 1.0 (clipped at default `g_max`) | $6.00/h | $2.1667 | $1.9833 | forward dispatch |
 
 ## Forward dispatch
 
@@ -324,7 +324,7 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `cache_time_bucket_seconds` | int | 0 | `depart_at` bucket for the cache key; 0 ignores it |
 | `open_candidate_limit` | int | 12 | Nearest open cars generated per request |
 | `busy_candidate_limit` | int | 6 | Nearest forward-dispatch cars generated per request |
-| `candidate_radius_meters` | int | 9000 | Haversine generation radius (15 min at the 10 m/s estimate speed) |
+| `candidate_radius_meters` | int | 15000 | Haversine generation radius (25 min at the 10 m/s estimate speed). Widened so a feasible car just outside a 15-minute ring is still generated |
 | `grid_cell_meters` | int | 500 | Spatial index cell size |
 | `lower_bound_speed_meters_per_second` | float | 33.5 | Admissible bound speed (~75 mph); set to `average_speed_meters_per_second` for straight lines |
 | `estimate_speed_meters_per_second` | float | 10.0 | Tier-1 estimate speed |
@@ -336,7 +336,7 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `demand_horizon_seconds` | int | 900 | `T_fwd`. Converts the observed rate into expected arrivals over that same horizon |
 | `supply_ratio_reference` | float | 1.0 | ρ_ref |
 | `supply_ratio_exponent` | float | 1.0 | γ |
-| `supply_scale_min`, `supply_scale_max` | float | 0.25, 4.0 | g clip |
+| `supply_scale_min`, `supply_scale_max` | float | 0.25, 1.0 | g clip. Default `g_max = 1` keeps driver time from being valued above rider wait |
 | `forward_dispatch_enabled` | bool | true | |
 | `forward_dispatch_max_remaining_seconds` | int | 900 | Max time until the busy car is free. Longer than that, `W ≥ 15 min` already |
 | `forward_dispatch_max_chain` | int | 1 | Max queued, not-yet-picked-up requests per car |
@@ -367,7 +367,7 @@ The only tests in `matchers/dispatch/` are component tests of the matcher: each 
 
 ## Open questions
 
-Settled: F1–F5; no hard routing caps; per-leg billing; soft forward dispatch; folder `matchers/dispatch/`; R = 1500 m; time eligibility caps (remaining 900, extra wait 600, `T_soon` 300, demand windows 900, radius 9000); component tests of `Match` plus one smoke test; A/B is not a test. The 0.3 deadhead/wait ratio is preserved as `c_d / v_r` at ρ_ref, not as a seconds-equivalent λ.
+Settled: F1–F5; no hard routing caps; per-leg billing; soft forward dispatch; folder `matchers/dispatch/`; R = 1500 m; time eligibility caps (remaining 900, extra wait 600, `T_soon` 300, demand windows 900); generation radius 15000 m and `g_max` 1.0 (retuned with mid-size OSRM evidence); component tests of `Match` plus one smoke test; A/B is not a test. The 0.3 deadhead/wait ratio is preserved as `c_d / v_r` at ρ_ref, not as a seconds-equivalent λ.
 
 Still open:
 
@@ -376,7 +376,7 @@ Still open:
 3. Should rider value vary by time of day or trip, or stay a single rate in v1?
 4. Is the $0.005 default `routing_call_cost` right? It is an assumed ~$5 / 1,000 commercial matrix-element list price, about 1 s of wait at $20/hour, and is tighter than the old 5-second medium (~$0.03 at $20/hour). Confirm the price assumption and whether medium should be the list price or the old cutoff.
 5. Supply scaling is applied to the driver rate, not the rider rate, so wait is valued the same in dense and sparse areas. Is that the right hook?
-6. Should the time defaults and the new dollar rates be confirmed together by a sweep on `austin_weekday_100`?
+6. ~~Should the time defaults and the new dollar rates be confirmed together by a sweep on `austin_weekday_100`?~~ Addressed by a mid-size OSRM sweep with held-out seeds; `austin_weekday_100` is too small to tune on. Dollar rates were left at $20 / $6; `g_max` and `candidate_radius_meters` were retuned.
 7. Is v1.1 batch assignment on `batch_tick` (min-cost bipartite matching over the pruned candidate graph) in scope after v1?
 8. Is the trailing arrival count enough for `D_L`, or should a demand forecast plug in through `SupplyModel`?
 9. `rhs-sweep` has no flag to grid over `matching_config` files. Add one in a follow-up, or leave sweep invocation to a settings file per arm?
@@ -393,3 +393,4 @@ Still open:
 5. **15-minute rider ETA tolerance.** Forward-dispatch remaining time is 900 s, extra wait is 600 s, and generation radius and demand windows follow that horizon. Those caps stay in seconds. Soft forward dispatch is unchanged in structure.
 6. **No hard routing caps.** `routing_call_cost` is dollars per billed element and is compared directly to the bounded gain in `J`; it does not stop a run.
 7. **Component tests of the matcher, not of its internals.** Every behavior test goes through `Match`. One smoke test runs the simulator. A/B comparisons are not tests.
+8. **`g_max = 1` and a 15 km candidate radius.** Mid-size OSRM holdouts (not `austin_weekday_100`) showed that capping `g` at 1 and widening generation to 15 km raised completions toward greedy without a rider-wait regression on those sets. Component-test fixtures that need the old clip or radius set them explicitly.
