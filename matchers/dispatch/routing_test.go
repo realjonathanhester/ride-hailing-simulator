@@ -32,7 +32,8 @@ func TestRoutingCostSkipsCandidateWhenBoundGapIsSmall(t *testing.T) {
 	// The first car's bound is loose: 900 m away but 100 s by road, so it is
 	// exacted first and is best. The second car's bound is within the
 	// $0.005 call cost of that J (small gap) or about 5 s of wait below it
-	// (large gap); by road it is slower.
+	// (large gap); by road it is slower. The fixture loose_estimate_detour.toml
+	// pins fidelity = "medium" ($0.005), so this is not the default cost.
 	first := north(coitTower, 900)
 	for _, tc := range []struct {
 		name         string
