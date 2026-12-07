@@ -1,0 +1,283 @@
+package dispatch
+
+import (
+	"bytes"
+	"encoding/csv"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/realjonathanhester/ride-hailing-simulator/model"
+)
+
+// Repositioning unit tests (docs/test_specs.md, Repositioning). Demand at
+// Coit Tower comes from requests already assigned to a busy car that frees
+// up long after supply_soon_seconds, so no request is open and no router is
+// needed; the matcher has seen them, so they count as trailing arrivals.
+
+var repositionOn = []byte("[dispatch]\nreposition_enabled = true\n")
+
+func busyCarWithCoitDemand(now int64, riders int) (model.SupplyView, []model.RequestView) {
+	car := model.SupplyView{SupplyID: "car_busy_at_kezar_stadium", Location: kezarStadium, State: model.StateEnRoute, NumAvailableSeats: 4}
+	var requests []model.RequestView
+	for i := 0; i < riders; i++ {
+		id := "coit_tower_rider_" + strconv.Itoa(i)
+		car.Plan = append(car.Plan,
+			model.Waypoint{RequestID: id, Type: model.Pickup, Location: coitTower, EtaAt: now + 3000, NumRequestedSeats: 1},
+			model.Waypoint{RequestID: id, Type: model.Dropoff, Location: ferryBuilding, EtaAt: now + 4000, NumRequestedSeats: 1})
+		requests = append(requests, assignedRequest(id, coitTower, ferryBuilding, now-60, car.SupplyID))
+	}
+	return car, requests
+}
+
+// coitDemandInput is two riders' demand at Coit Tower and the given cars.
+func coitDemandInput(now int64, riders int, cars ...model.SupplyView) model.MatchInput {
+	busy, requests := busyCarWithCoitDemand(now, riders)
+	return model.MatchInput{Now: now, Trigger: model.TriggerRequest, Settings: testSettings(), Supplies: append(cars, busy), Requests: requests}
+}
+
+func repositionsIn(changes []model.PlanChange) map[string]model.Location {
+	out := map[string]model.Location{}
+	for _, c := range changes {
+		if c.Reposition != nil {
+			out[c.SupplyID] = *c.Reposition
+		}
+	}
+	return out
+}
+
+func TestRepositioningIsOffByDefaultAndKeepsTheConfigHash(t *testing.T) {
+	in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
+	summarize := func(config []byte) model.MatcherSummary {
+		t.Helper()
+		m := initMatcher(t, config, in)
+		changes := m.Match(in)
+		if config == nil && len(repositionsIn(changes)) != 0 {
+			t.Fatalf("default config repositioned %v", changes)
+		}
+		summary, err := m.Summary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summary
+	}
+	configFile := func(summary model.MatcherSummary) string {
+		for _, f := range summary.Files {
+			if f.Name == RepositionDecisionsFile {
+				t.Errorf("%s written with repositioning off", RepositionDecisionsFile)
+			}
+		}
+		for _, f := range summary.Files {
+			if f.Name == ConfigFile {
+				return string(f.Data)
+			}
+		}
+		t.Fatalf("no %s", ConfigFile)
+		return ""
+	}
+	defaults := summarize(nil)
+	if file := configFile(defaults); strings.Contains(file, "reposition") {
+		t.Fatalf("%s with repositioning off mentions repositioning:\n%s", ConfigFile, file)
+	}
+	if _, ok := defaults.Fields["reposition_decisions"]; ok {
+		t.Error("matcher_summary.json has reposition_decisions with repositioning off")
+	}
+	explicitOff := summarize([]byte("[dispatch]\nreposition_enabled = false\nreposition_zone_meters = 900\n"))
+	configFile(explicitOff)
+	if explicitOff.ConfigSHA256 != defaults.ConfigSHA256 {
+		t.Error("an explicit reposition_enabled = false changed the config hash")
+	}
+	m := initMatcher(t, repositionOn, in)
+	on, err := m.Summary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on.ConfigSHA256 == defaults.ConfigSHA256 {
+		t.Error("repositioning on must change the config hash")
+	}
+}
+
+func TestIdleCarIsSentToUndersuppliedZone(t *testing.T) {
+	in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
+	m := initMatcher(t, repositionOn, in)
+	got := repositionsIn(m.Match(in))
+	if target, ok := got["car_at_union_square"]; !ok || target != coitTower {
+		t.Fatalf("want car_at_union_square sent to Coit Tower, got %v", got)
+	}
+	summary, err := m.Summary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Fields["reposition_decisions"] != "1" {
+		t.Errorf("reposition_decisions = %q, want 1", summary.Fields["reposition_decisions"])
+	}
+	rows := repositionRows(t, summary)
+	if len(rows) != 1 || rows[0]["supply_id"] != "car_at_union_square" || rows[0]["target_gap"] != "2.000000" {
+		t.Fatalf("reposition_decisions.csv = %v", rows)
+	}
+	if rows[0]["latest_requested_at_used"] != strconv.FormatInt(T+540, 10) {
+		t.Errorf("latest_requested_at_used = %s, want T+540", rows[0]["latest_requested_at_used"])
+	}
+}
+
+func TestInboundCarsFillTheGap(t *testing.T) {
+	t.Run("second idle car stays once the first fills the gap", func(t *testing.T) {
+		in := coitDemandInput(T+600, 1, idleCar("car_a_at_union_square", unionSquare), idleCar("car_b_at_union_square", unionSquare))
+		got := repositionsIn(initMatcher(t, repositionOn, in).Match(in))
+		if _, ok := got["car_a_at_union_square"]; !ok || len(got) != 1 {
+			t.Fatalf("want only car_a sent, got %v", got)
+		}
+	})
+	t.Run("a car already repositioning there counts as supply", func(t *testing.T) {
+		inbound := model.SupplyView{SupplyID: "car_inbound", Location: ferryBuilding, State: model.StateRepositioning, NumAvailableSeats: 4, RepositionTarget: &coitTower}
+		in := coitDemandInput(T+600, 1, idleCar("car_at_union_square", unionSquare), inbound)
+		if got := repositionsIn(initMatcher(t, repositionOn, in).Match(in)); len(got) != 0 {
+			t.Fatalf("want no reposition, got %v", got)
+		}
+	})
+	t.Run("a repositioning car is not sent again", func(t *testing.T) {
+		elsewhere := model.SupplyView{SupplyID: "car_heading_to_ferry_building", Location: unionSquare, State: model.StateRepositioning, NumAvailableSeats: 4, RepositionTarget: &ferryBuilding}
+		in := coitDemandInput(T+600, 2, elsewhere)
+		if got := repositionsIn(initMatcher(t, repositionOn, in).Match(in)); len(got) != 0 {
+			t.Fatalf("want no reposition, got %v", got)
+		}
+	})
+}
+
+// The strategy never sends a reposition for a car it assigns, moves a
+// request to, or takes a request from in the same call, and never emits two
+// changes for one car; the simulator's rejection is only a safety net.
+func TestNoRepositionForCarChangedInTheSameCall(t *testing.T) {
+	check := func(t *testing.T, changes []model.PlanChange) {
+		t.Helper()
+		seen := map[string]int{}
+		planned := map[string]bool{}
+		for _, c := range changes {
+			seen[c.SupplyID]++
+			if c.Reposition == nil {
+				planned[c.SupplyID] = true
+			} else if len(c.Plan) > 0 {
+				t.Errorf("%s: a reposition with a plan", c.SupplyID)
+			}
+		}
+		for id, n := range seen {
+			if n > 1 {
+				t.Errorf("%s has %d changes", id, n)
+			}
+		}
+		for id := range repositionsIn(changes) {
+			if planned[id] {
+				t.Errorf("%s was both planned and repositioned", id)
+			}
+		}
+	}
+	t.Run("assigned", func(t *testing.T) {
+		router := newFakeRouter(t).straightLine(unionSquare, coitTower, ferryBuilding, kezarStadium)
+		in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
+		in.Router = router
+		in.Requests = append(in.Requests, openRequest("coit_tower_open", coitTower, ferryBuilding, T+600))
+		changes := initMatcher(t, repositionOn, in).Match(in)
+		if assignedTo(changes, "coit_tower_open") != "car_at_union_square" {
+			t.Fatalf("want the open request assigned to car_at_union_square, got %v", changes)
+		}
+		if len(repositionsIn(changes)) != 0 {
+			t.Fatalf("the assigned car was also repositioned: %v", changes)
+		}
+		check(t, changes)
+	})
+	t.Run("forward dispatch and reassignment", func(t *testing.T) {
+		router := newFakeRouter(t).straightLine(kezarStadium, coitTower, ferryBuilding, unionSquare, paintedLadies)
+		in := typicalForwardDispatchInput(router)
+		changes := initMatcher(t, repositionOn, in).Match(in)
+		check(t, changes)
+		in.Trigger = model.TriggerBatchTick
+		check(t, initMatcher(t, repositionOn, in).Match(in))
+	})
+}
+
+func TestRepositionLimits(t *testing.T) {
+	soon := T + 600 + 300
+	cases := []struct {
+		name    string
+		setting string
+		value   string
+		car     model.SupplyView
+	}{
+		{"max distance", "reposition_max_meters", "1000", idleCar("car_at_union_square", unionSquare)},
+		{"max time", "reposition_max_seconds", "100", idleCar("car_at_union_square", unionSquare)},
+		{"minimum gap", "reposition_min_gap_requests", "3", idleCar("car_at_union_square", unionSquare)},
+		{"hysteresis", "reposition_hysteresis_dollars", "5.0", idleCar("car_at_union_square", unionSquare)},
+		{"nobody complies", "reposition_compliance", "0.0", idleCar("car_at_union_square", unionSquare)},
+		{"minimum idle time on first sight", "reposition_min_idle_seconds", "60", idleCar("car_at_union_square", unionSquare)},
+		{"shift end buffer", "reposition_offline_buffer_seconds", "300", func() model.SupplyView {
+			car := idleCar("car_at_union_square", unionSquare)
+			car.OfflineAt = &soon
+			return car
+		}()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := coitDemandInput(T+600, 2, tc.car)
+			if got := repositionsIn(initMatcher(t, withSetting(repositionOn, tc.setting, tc.value), in).Match(in)); len(got) != 0 {
+				t.Fatalf("want no reposition, got %v", got)
+			}
+		})
+	}
+	t.Run("cooldown after the reposition ends", func(t *testing.T) {
+		in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
+		m := initMatcher(t, repositionOn, in)
+		if len(repositionsIn(m.Match(in))) != 1 {
+			t.Fatal("want the first reposition")
+		}
+		// At T+700 the car was interrupted and stands idle at Union Square again.
+		later := coitDemandInput(T+700, 2, idleCar("car_at_union_square", unionSquare))
+		if got := repositionsIn(m.Match(later)); len(got) != 0 {
+			t.Fatalf("within the cooldown: got %v", got)
+		}
+		after := coitDemandInput(T+1000, 2, idleCar("car_at_union_square", unionSquare))
+		if got := repositionsIn(m.Match(after)); len(got) != 1 {
+			t.Fatalf("after the 300 s cooldown: want a reposition, got %v", got)
+		}
+	})
+	t.Run("compliance is deterministic by supply_id", func(t *testing.T) {
+		var cars []model.SupplyView
+		for i := 0; i < 40; i++ {
+			cars = append(cars, idleCar(fmt.Sprintf("car_%02d_at_union_square", i), unionSquare))
+		}
+		in := coitDemandInput(T+600, 60, cars...)
+		config := withSetting(repositionOn, "reposition_compliance", "0.5")
+		first := repositionsIn(initMatcher(t, config, in).Match(in))
+		second := repositionsIn(initMatcher(t, config, in).Match(in))
+		if len(first) < 10 || len(first) > 30 {
+			t.Errorf("compliance 0.5 sent %d of 40 cars", len(first))
+		}
+		if fmt.Sprint(first) != fmt.Sprint(second) {
+			t.Error("the same cars must comply on every run")
+		}
+	})
+}
+
+func repositionRows(t *testing.T, summary model.MatcherSummary) []map[string]string {
+	t.Helper()
+	for _, f := range summary.Files {
+		if f.Name != RepositionDecisionsFile {
+			continue
+		}
+		records, err := csv.NewReader(bytes.NewReader(f.Data)).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []map[string]string
+		for _, record := range records[1:] {
+			row := map[string]string{}
+			for i, column := range records[0] {
+				row[column] = record[i]
+			}
+			rows = append(rows, row)
+		}
+		return rows
+	}
+	t.Fatalf("no %s", RepositionDecisionsFile)
+	return nil
+}
