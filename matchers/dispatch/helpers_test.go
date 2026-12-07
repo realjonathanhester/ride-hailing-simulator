@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"bytes"
+	"encoding/csv"
 	"fmt"
 	"math"
 	"os"
@@ -192,5 +194,47 @@ func changeFor(changes []model.PlanChange, supplyID string) *model.PlanChange {
 			return &changes[i]
 		}
 	}
+	return nil
+}
+
+// enRouteCar is a car driving to pick up one rider: plan [pickup A, dropoff A].
+func enRouteCar(id string, at model.Location, riderID string, pickup model.Location, pickupEtaAt int64, dropoff model.Location, dropoffEtaAt int64) model.SupplyView {
+	return model.SupplyView{SupplyID: id, Location: at, State: model.StateEnRoute, NumAvailableSeats: 4,
+		Plan: []model.Waypoint{
+			{RequestID: riderID, Type: model.Pickup, Location: pickup, EtaAt: pickupEtaAt, NumRequestedSeats: 1},
+			{RequestID: riderID, Type: model.Dropoff, Location: dropoff, EtaAt: dropoffEtaAt, NumRequestedSeats: 1},
+		}}
+}
+
+// assignedRequest is a request already assigned to a car but not yet picked up.
+func assignedRequest(id string, origin, destination model.Location, requestedAt int64, supplyID string) model.RequestView {
+	r := openRequest(id, origin, destination, requestedAt)
+	r.Status, r.SupplyID = model.StatusAssigned, supplyID
+	return r
+}
+
+// decisionFor returns the dispatch_decisions.csv row of a request from the
+// matcher's Summary files, keyed by column name.
+func decisionFor(t *testing.T, summary model.MatcherSummary, requestID string) map[string]string {
+	t.Helper()
+	for _, f := range summary.Files {
+		if f.Name != DecisionsFile {
+			continue
+		}
+		records, err := csv.NewReader(bytes.NewReader(f.Data)).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records[1:] {
+			row := map[string]string{}
+			for i, column := range records[0] {
+				row[column] = record[i]
+			}
+			if row["request_id"] == requestID {
+				return row
+			}
+		}
+	}
+	t.Fatalf("no %s row for %s", DecisionsFile, requestID)
 	return nil
 }

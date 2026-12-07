@@ -77,6 +77,23 @@ Table of `MatchInput`s, each with one open request and one otherwise-usable busy
 - queued, not-yet-picked-up requests already equal `forward_dispatch_max_chain` (default 1)
 - `available_at − now` exceeds `forward_dispatch_max_remaining_seconds` (900)
 
+#### `en_route_car_is_forward_dispatch_eligible`
+
+- **Input:** one `en_route` car `car_at_kezar_stadium` with plan [pickup A, dropoff A] (dropoff at Coit Tower, `eta_at = T+594`), its assigned rider A, and a new open request at Coit Tower; no other car. Config default.
+- **Assert:** the new request is assigned to the `en_route` car, and the car's plan is [pickup A, dropoff A, pickup new, dropoff new].
+
+#### `forward_dispatch_chain_limit_counts_queued_pickups_only`
+
+- **Input:** two cases, each with one busy car that already holds one forward-dispatched pickup B behind another rider's dropoff, the assigned riders A and B, and a new open request at Coit Tower; no other car. Config default, chain limit 1.
+  - `on_trip`: [dropoff A, pickup B, dropoff B]
+  - `en_route`: [pickup A, dropoff A, pickup B, dropoff B]
+- **Assert:** no plan change in either case.
+
+#### `en_route_forward_wait_uses_last_dropoff_eta`
+
+- **Input:** one `en_route` car with plan [pickup A at `T+400`, dropoff A at Coit Tower at `T+594`], `now = T+264`, dropoff dwell 20 s, and a new open request whose pickup is the Ferry Building (131 s from Coit Tower); no other car.
+- **Assert:** the new request is forward-dispatched to the `en_route` car, and its `dispatch_decisions.csv` row (from `Summary`) has `candidate_kind = forward_dispatch` and `wait_estimate_seconds = 481` = (594 − 264) + 20 + 131. This shows the pending pickup is counted once, through the last dropoff's `eta_at`: not skipped (which would give 287 from the pickup's `eta_at`) and not added again.
+
 #### `forward_dispatch_chain_limit`
 
 - **Input:** the Kezar car already has one queued (not-yet-picked-up) request in its plan; a new open request at Coit Tower; no other car. Config default, chain limit 1.
