@@ -211,7 +211,7 @@ There is no hard cap on routing calls. Call cost is traded off against match qua
 call_cost = routing_call_cost × new_elements + routing_request_cost × router_calls
 ```
 
-Default `routing_call_cost` is `$0.005` per uncached element, an assumption to confirm: it is on the order of a commercial routing-matrix list price of about $5 per 1,000 elements. `routing_request_cost` defaults to `$0`; set it if the API bills per request as well. Cached elements are free. At the default rider value of $20/hour, $0.005 is about one second of rider wait ($20/3600 ≈ $0.0056).
+Default `routing_call_cost` is `$0.001` per uncached element, from the default fidelity preset `high`. The `medium` preset, `$0.005`, is on the order of a commercial routing-matrix list price of about $5 per 1,000 elements. `routing_request_cost` defaults to `$0`; set it if the API bills per request as well. Cached elements are free. At the default rider value of $20/hour, $0.001 is about 0.18 seconds of rider wait ($0.001 × 3600 / $20 = 0.18 s); the `medium` preset of $0.005 is about 0.9 s ($0.005 × 3600 / $20 = 0.9 s).
 
 **Metering.** All matcher router access goes through `MeteredRouter`, which uses `LegEstimator.Estimate` when present (no polylines), else `Route`. Cached elements are free and counted as hits. The simulator's own `Route` calls when it installs a plan are out of scope.
 
@@ -235,8 +235,8 @@ Reassignment starts with the current car's free `J` (plan `eta_at`) and only rou
 |---|---|---|
 | `bound_only` | `+Inf` | No router calls; decide on tier-1 estimates |
 | `low` | `$0.05` | Call only for a large bounded gain (~9 s of rider wait at $20/hour) |
-| `medium` (default) | `$0.005` | Assumed commercial per-element list price |
-| `high` | `$0.001` | Call for sub-cent bounded gains |
+| `medium` | `$0.005` | Assumed commercial per-element list price |
+| `high` (default) | `$0.001` | Call for sub-cent bounded gains (~0.18 s of rider wait at $20/hour) |
 | `exact` | `$0` | Branch-and-bound to the exact optimum |
 
 ## Objective and cost function
@@ -317,8 +317,8 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `rider_value_per_hour` | float | 20 | `v_r`, $/hour of rider wait (and of other-rider delay). Assumed mid-range personal value of wait |
 | `driver_cost_per_hour` | float | 6 | `c_d`, $/hour of deadhead at ρ_ref. Set so `c_d / v_r = 0.3` |
 | `reassignment_hysteresis_dollars` | float | 0.50 | `h`. 90 s of rider wait at $20/hour (10% of the 15-minute tolerance) |
-| `fidelity` | string | `medium` | Preset for `routing_call_cost`: `bound_only`, `low`, `medium`, `high`, `exact` |
-| `routing_call_cost` | float | 0.005 | Dollars per uncached element; overrides the preset when set. Assumed ~$5 / 1,000 matrix elements |
+| `fidelity` | string | `high` | Preset for `routing_call_cost`: `bound_only`, `low`, `medium`, `high`, `exact` |
+| `routing_call_cost` | float | 0.001 | Dollars per uncached element; overrides the preset when set. Default is the `high` preset; the `medium` preset ($0.005) is the assumed ~$5 / 1,000 matrix elements |
 | `routing_request_cost` | float | 0 | Extra dollars per router call, if the API bills that way |
 | `cache_scope` | string | `run` | `cycle` or `run` |
 | `cache_time_bucket_seconds` | int | 0 | `depart_at` bucket for the cache key; 0 ignores it |
@@ -374,7 +374,7 @@ Still open:
 1. Are `rider_value_per_hour = $20` and `driver_cost_per_hour = $6` the right defaults? $6 preserves the 0.3 ratio but is well below typical driver earnings; a wage-like driver rate would change the tradeoff unless `v_r` is raised to match.
 2. Are these dollars a modeling unit for ranking candidates, or should they track actual platform economics (payouts, prices, incentives)?
 3. Should rider value vary by time of day or trip, or stay a single rate in v1?
-4. Is the $0.005 default `routing_call_cost` right? It is an assumed ~$5 / 1,000 commercial matrix-element list price, about 1 s of wait at $20/hour, and is tighter than the old 5-second medium (~$0.03 at $20/hour). Confirm the price assumption and whether medium should be the list price or the old cutoff.
+4. ~~Is the $0.005 default `routing_call_cost` right?~~ Resolved: the default is the `high` preset, `$0.001` per uncached element, about 0.18 s of rider wait at $20/hour. `medium` stays the list-price preset at `$0.005` (assumed ~$5 / 1,000 commercial matrix elements, about 0.9 s of wait); the old 5-second medium (~$0.03 at $20/hour) is not used.
 5. Supply scaling is applied to the driver rate, not the rider rate, so wait is valued the same in dense and sparse areas. Is that the right hook?
 6. ~~Should the time defaults and the new dollar rates be confirmed together by a sweep on `austin_weekday_100`?~~ Addressed by a mid-size OSRM sweep with held-out seeds; `austin_weekday_100` is too small to tune on. Dollar rates were left at $20 / $6; `g_max` and `candidate_radius_meters` were retuned.
 7. Is v1.1 batch assignment on `batch_tick` (min-cost bipartite matching over the pruned candidate graph) in scope after v1?
