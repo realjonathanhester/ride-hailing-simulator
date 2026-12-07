@@ -653,6 +653,21 @@ const playbackHints = {
   going_offline: "Finishing its plan before going offline at the end of its shift",
 };
 const highlightColors = { car: "#d6006f", stop: "#ff9800" };
+// decisionHighlightEnd is when the highlight of a matching decision ends: the
+// earliest of its request's dropoff, its request's cancellation, and a later
+// decision that gives the same request to a different car. Infinity when none
+// of these is known. request is the request's playback record (optional).
+function decisionHighlightEnd(decision, request, decisions) {
+  let end = Infinity;
+  if (request) {
+    for (const t of [request.dropoff_at, request.canceled_at]) if (t !== undefined && t !== null) end = Math.min(end, t);
+  }
+  for (const other of decisions) {
+    if (other.index > decision.index && other.request_id === decision.request_id && other.supply_id !== decision.supply_id) end = Math.min(end, other.at);
+  }
+  return end;
+}
+
 function playbackLegend() {
   const icon = svg => `<img alt="" src="${svgURL(svg)}" height="18">`;
   return playbackStates.map(s => `<span title="${escapeHTML(playbackHints[s])}"><span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))}</span>`).join(" ") +
@@ -714,6 +729,9 @@ async function playbackView(query) {
     return windows.get(from);
   }
   for (const key of windows.keys()) if (Math.abs(key - windowStart(now)) > 2 * windowSeconds) windows.delete(key);
+  // Every request seen in a playback window, kept after its window is dropped:
+  // the selected decision's request may have ended windows ago.
+  const seenRequests = new Map();
 
   const cars = new Map(), requestMarkers = new Map(), tracks = new Map(), carPoints = new Map();
   let fitted = false;
@@ -768,6 +786,7 @@ async function playbackView(query) {
     fetchWindow(windowStart(now) + windowSeconds); // prefetch
     for (const key of [...windows.keys()]) if (key < windowStart(now) - windowSeconds) windows.delete(key);
     if (!data) return;
+    for (const r of data.requests) seenRequests.set(r.request_id, r);
     // Cars and requests are read at one instant with the same half-open
     // [start, end) rule. At the very end, read just before it, so a dropoff
     // that ends the run shows as the ride in progress on both sides.
@@ -811,7 +830,8 @@ async function playbackView(query) {
     for (const id of carPoints.keys()) if (!liveCars.has(id)) carPoints.delete(id);
     if (map) {
       const d = selected === null ? null : decisions[selected];
-      if (!d) clearHighlight();
+      // The decision stays selected once its highlight ends, so Previous and Next still step from it.
+      if (!d || now >= decisionHighlightEnd(d, seenRequests.get(d.request_id), decisions)) clearHighlight();
       else {
         if (!highlight || highlight.decision !== d) showHighlight(d);
         const point = carPoints.get(d.supply_id);
