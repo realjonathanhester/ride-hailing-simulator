@@ -37,7 +37,7 @@ Non-goals (v1):
 - Pickup swap, handoffs and transfers. Cars that hold handoff stops are left untouched and are not candidates.
 - Batch (bipartite) assignment. v1 assigns sequentially; the `Assigner` interface leaves room for it.
 - Hard routing-call caps, and many-to-many `Prefetch` (it would bill pairs the stopping rule would skip).
-- Pricing, and demand forecasting beyond a trailing arrival count. Repositioning is optional and off by default (see [Repositioning](#repositioning)).
+- Pricing, and demand forecasting beyond a trailing arrival count. Repositioning is optional and **on by default** (see [Repositioning](#repositioning)).
 - Any public claim about performance. A/B results are internal only.
 
 ## Folder layout and plug-in
@@ -308,7 +308,7 @@ An online car is eligible even if `offline_at` is soon (`going_offline` is still
 
 ## Repositioning
 
-Off by default (`reposition_enabled = false`). When on, every `Match` call ends by sending idle cars toward zones short of supply, through the core's [matcher repositioning](../../../docs/spec.md#matcher-repositioning) field. It runs on whatever calls the run has (requests, supply online and offline, batch ticks when set). Without batch ticks a quiet stretch has no calls, so a car that just dropped off waits for the next request. Every call's decisions are counted in `matcher_summary.json` `reposition_decisions` and logged in `reposition_decisions.csv`.
+**On by default** (`reposition_enabled = true`), with the tuned settings locked on the tune sets (`reposition_wait_saved_seconds = 600`; every other reposition setting at its listed default). **This changes dispatch's default outputs:** a default dispatch run now sends idle cars toward undersupplied zones, and its `matcher_config_sha256` changes because the reposition settings are included while repositioning is on. Set `reposition_enabled = false` in the `[dispatch]` table to get the behavior, outputs and config hash from before repositioning existed. While on, every `Match` call ends by sending idle cars toward zones short of supply, through the core's [matcher repositioning](../../../docs/spec.md#matcher-repositioning) field. It runs on whatever calls the run has (requests, supply online and offline, batch ticks when set). Without batch ticks a quiet stretch has no calls, so a car that just dropped off waits for the next request. Every call's decisions are counted in `matcher_summary.json` `reposition_decisions` and logged in `reposition_decisions.csv`.
 
 **Zones and the gap.** Zones are `reposition_zone_meters` squares. The grid's longitude scale is fixed on the first call from the lowest `supply_id` online, never from requests or the run's bounding box. After the call's assignments, per zone `z`:
 
@@ -373,7 +373,7 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `forward_dispatch_max_extra_wait_seconds` | int | 600 | Max wait over the best open car (two-thirds of 15 min), a time cap, not a dollar cap. Supply-scaled `c_d_eff` still prefers the idle car when supply is plentiful |
 | `lock_forward_dispatch` | bool | false | Never re-check forward-dispatched requests |
 | `audit_regret` | bool | false | Test only: also price every generated candidate uncharged and log regret. Requires a free router |
-| `reposition_enabled` | bool | false | Send idle cars toward undersupplied zones (see [Repositioning](#repositioning)). While false, every `reposition_*` setting is left out of the config hash and `dispatch_config.json`, so runs keep their bytes |
+| `reposition_enabled` | bool | true | Send idle cars toward undersupplied zones (see [Repositioning](#repositioning)). While false, every `reposition_*` setting is left out of the config hash and `dispatch_config.json`, so runs keep the bytes and hash from before repositioning existed |
 | `reposition_zone_meters` | int | 1500 | Side of the square reposition zones |
 | `reposition_max_meters` | int | 3000 | Max straight-line distance from the car to the target |
 | `reposition_max_seconds` | int | 600 | Max estimated travel time (`distance × estimate_detour_factor / estimate_speed_meters_per_second`) |
@@ -383,7 +383,7 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `reposition_min_idle_seconds` | int | 0 | Only cars seen standing idle at least this long move |
 | `reposition_offline_buffer_seconds` | int | 300 | Don't start a move whose estimated arrival is later than `offline_at` minus this |
 | `reposition_compliance` | float | 1.0 | Share of drivers who follow repositions, chosen deterministically: the first 8 bytes of SHA-256(`supply_id`) as a fraction of 2^64, below this value |
-| `reposition_wait_saved_seconds` | float | 300 | Rider wait one car saves in an undersupplied zone: the value scale of the zone-gap proxy |
+| `reposition_wait_saved_seconds` | float | 600 | Rider wait one car saves in an undersupplied zone: the value scale of the zone-gap proxy. 600 is the tuned value locked on the three tune sets (the untuned proposal was 300) |
 
 Core settings read from `MatchInput.Settings` (and `MatchInit.Settings`): `reassignment_enabled`, `pooling_enabled` (ignored beyond "never pool"), `dropoff_dwell_seconds`, `pickup_dwell_seconds`. `[matching] max_candidate_cars` is ignored.
 
@@ -437,4 +437,4 @@ Still open:
 6. **No hard routing caps.** `routing_call_cost` is dollars per billed element and is compared directly to the bounded gain in `J`; it does not stop a run.
 7. **Component tests of the matcher, not of its internals.** Every behavior test goes through `Match`. One smoke test runs the simulator. A/B comparisons are not tests.
 8. **`g_max = 1` and a 15 km candidate radius.** Mid-size OSRM holdouts (not `austin_weekday_100`) showed that capping `g` at 1 and widening generation to 15 km raised completions toward greedy without a rider-wait regression on those sets. Component-test fixtures that need the old clip or radius set them explicitly.
-9. **Repositioning in the matcher, off by default.** The owner chose the matcher over the driver behavior plugin because the matcher already sees every car and request and has the supply context. It reuses the core's existing repositioning path through an optional plan-change field, and the dispatch dollars `v_r` and `c_d · g` price moves as they price pickups. A zone gap built from past requests only stands in for expected wait saved in v1. It stays off unless an evaluation shows a clear gain, and turning it on is a separate decision.
+9. **Repositioning in the matcher, on by default with the tuned settings.** The owner chose the matcher over the driver behavior plugin because the matcher already sees every car and request and has the supply context. It reuses the core's existing repositioning path through an optional plan-change field, and the dispatch dollars `v_r` and `c_d · g` price moves as they price pickups. A zone gap built from past requests only stands in for expected wait saved in v1. It was built off by default. After the evaluation (tuned on the tune sets, then one holdout run), the owner chose to turn it on by default with the locked config (`reposition_wait_saved_seconds = 600`). On the hold sets, default-on lowered median and p90 wait on all three sets, completed one fewer request on peak_under_hold, and raised the deadhead ratio; results are internal only. `reposition_enabled = false` restores the earlier outputs and config hash.
