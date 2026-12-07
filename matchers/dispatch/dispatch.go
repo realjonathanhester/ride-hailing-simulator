@@ -25,6 +25,7 @@ type Matcher struct {
 	cost       TwoRateCost
 	router     *meteredRouter
 	supply     *gridSupply
+	reposition *repositioner
 	report     report
 }
 
@@ -49,6 +50,7 @@ func (m *Matcher) setup(config Config) {
 	m.cost = TwoRateCost{RiderValuePerHour: config.RiderValuePerHour, DriverCostPerHour: config.DriverCostPerHour, ReassignmentHysteresisDollars: config.ReassignmentHysteresisDollars}
 	m.router = newMeteredRouter(&m.config)
 	m.supply = newGridSupply(&m.config)
+	m.reposition = newRepositioner(&m.config)
 	m.report = report{}
 }
 
@@ -112,6 +114,9 @@ func (m *Matcher) Match(in model.MatchInput) []model.PlanChange {
 		if !equalPlans(cy.work[s.SupplyID], cy.original[s.SupplyID]) {
 			changes = append(changes, model.PlanChange{SupplyID: s.SupplyID, Plan: cy.work[s.SupplyID]})
 		}
+	}
+	if m.config.RepositionEnabled {
+		changes = append(changes, m.reposition.reposition(cy)...)
 	}
 	return changes
 }
