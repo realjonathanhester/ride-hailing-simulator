@@ -63,9 +63,11 @@ func (cy *cycle) forwardEligible(car model.SupplyView) (availableAt int64, from 
 	if !ok || availableAt-cy.in.Now > c.ForwardDispatchMaxRemainingSeconds {
 		return 0, model.Location{}, false
 	}
+	// A queued pickup is one that sits behind another rider's dropoff. The
+	// car's own current pickup (en_route) is not queued.
 	queued := 0
 	for _, w := range car.Plan {
-		if w.Type == model.Pickup {
+		if w.Type == model.Pickup && forwardDispatched(car, w.RequestID) {
 			queued++
 		}
 	}

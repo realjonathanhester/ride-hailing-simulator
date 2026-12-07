@@ -294,7 +294,7 @@ Busy wins iff `110 + 9g < 100 + 30g`, i.e. `g > 10/21 ≈ 0.476` (the same thres
 
 - State `en_route` or `on_trip`, not `going_offline`; plan non-empty and its last stop a dropoff.
 - No handoff stops in the plan.
-- Queued requests not yet picked up < `forward_dispatch_max_chain` (default 1).
+- Queued requests not yet picked up < `forward_dispatch_max_chain` (default 1). A queued request is one whose pickup sits behind another rider's dropoff in the plan. An `en_route` car's own current pickup has no other rider's dropoff before it, so it is not queued and the car can still be forward-dispatched.
 - `available_at − now ≤ forward_dispatch_max_remaining_seconds` (default 900).
 - Availability point within `candidate_radius_meters` of the pickup.
 - `forward_dispatch_enabled = true` (default).
@@ -339,7 +339,7 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `supply_scale_min`, `supply_scale_max` | float | 0.25, 1.0 | g clip. Default `g_max = 1` keeps driver time from being valued above rider wait |
 | `forward_dispatch_enabled` | bool | true | |
 | `forward_dispatch_max_remaining_seconds` | int | 900 | Max time until the busy car is free. Longer than that, `W ≥ 15 min` already |
-| `forward_dispatch_max_chain` | int | 1 | Max queued, not-yet-picked-up requests per car |
+| `forward_dispatch_max_chain` | int | 1 | Max queued, not-yet-picked-up requests per car (pickups behind another rider's dropoff; not the car's own current pickup) |
 | `forward_dispatch_max_extra_wait_seconds` | int | 600 | Max wait over the best open car (two-thirds of 15 min), a time cap, not a dollar cap. Supply-scaled `c_d_eff` still prefers the idle car when supply is plentiful |
 | `lock_forward_dispatch` | bool | false | Never re-check forward-dispatched requests |
 | `audit_regret` | bool | false | Test only: also price every generated candidate uncharged and log regret. Requires a free router |

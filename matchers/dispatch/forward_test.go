@@ -119,3 +119,110 @@ func TestForwardDispatchChainLimit(t *testing.T) {
 		t.Fatalf("want no plan change, got %+v", changes)
 	}
 }
+
+// An en_route car's own pickup is not a queued request, so with no
+// forward-dispatched pickup behind it the car is eligible and, with no other
+// car, gets the new request appended.
+func TestEnRouteCarIsForwardDispatchEligible(t *testing.T) {
+	car := enRouteCar("car_at_kezar_stadium", paintedLadies, "kezar_stadium_to_coit_tower", unionSquare, T+400, coitTower, T+594)
+	in := model.MatchInput{
+		Now: T + 264, Trigger: model.TriggerRequest, Settings: testSettings(), Router: newFakeRouter(t).straightLine(paintedLadies, unionSquare, coitTower),
+		Supplies: []model.SupplyView{car},
+		Requests: []model.RequestView{
+			openRequest("coit_tower_to_ferry_building", coitTower, ferryBuilding, T+264),
+			assignedRequest("kezar_stadium_to_coit_tower", kezarStadium, coitTower, T+200, "car_at_kezar_stadium"),
+		},
+	}
+	changes := match(t, "base_dispatch.toml", in)
+	if got := assignedTo(changes, "coit_tower_to_ferry_building"); got != "car_at_kezar_stadium" {
+		t.Fatalf("assigned to %q, want car_at_kezar_stadium (forward dispatch); changes %+v", got, changes)
+	}
+	coit, union := coitTower, unionSquare
+	want := []model.Stop{
+		{RequestID: "kezar_stadium_to_coit_tower", Type: model.Pickup, Location: &union},
+		{RequestID: "kezar_stadium_to_coit_tower", Type: model.Dropoff, Location: &coit},
+		{RequestID: "coit_tower_to_ferry_building", Type: model.Pickup},
+		{RequestID: "coit_tower_to_ferry_building", Type: model.Dropoff},
+	}
+	if plan := changeFor(changes, "car_at_kezar_stadium").Plan; !reflect.DeepEqual(plan, want) {
+		t.Fatalf("plan %+v, want %+v", plan, want)
+	}
+}
+
+// A car that already holds a forward-dispatched pickup (one behind another
+// rider's dropoff) is at forward_dispatch_max_chain = 1, whether it is on_trip
+// or en_route to its own pickup.
+func TestForwardDispatchChainLimitCountsQueuedPickupsOnly(t *testing.T) {
+	const (
+		carID  = "car_at_kezar_stadium"
+		riderA = "kezar_stadium_to_coit_tower"
+		riderB = "union_square_to_coit_tower"
+	)
+	onTrip := onTripCar(carID, paintedLadies, riderA, coitTower, T+594)
+	onTrip.Plan = append(onTrip.Plan,
+		model.Waypoint{RequestID: riderB, Type: model.Pickup, Location: unionSquare, EtaAt: T + 755, NumRequestedSeats: 1},
+		model.Waypoint{RequestID: riderB, Type: model.Dropoff, Location: coitTower, EtaAt: T + 916, NumRequestedSeats: 1})
+	enRoute := enRouteCar(carID, paintedLadies, riderA, paintedLadies, T+300, coitTower, T+594)
+	enRoute.Plan = append(enRoute.Plan,
+		model.Waypoint{RequestID: riderB, Type: model.Pickup, Location: unionSquare, EtaAt: T + 755, NumRequestedSeats: 1},
+		model.Waypoint{RequestID: riderB, Type: model.Dropoff, Location: coitTower, EtaAt: T + 916, NumRequestedSeats: 1})
+	for _, tc := range []struct {
+		name string
+		car  model.SupplyView
+	}{{"on_trip [dropoff A, pickup B, dropoff B]", onTrip}, {"en_route [pickup A, dropoff A, pickup B, dropoff B]", enRoute}} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := model.MatchInput{
+				Now: T + 264, Trigger: model.TriggerRequest, Settings: testSettings(), Router: newFakeRouter(t).straightLine(paintedLadies, unionSquare, coitTower),
+				Supplies: []model.SupplyView{tc.car},
+				Requests: []model.RequestView{
+					openRequest("coit_tower_to_ferry_building", coitTower, ferryBuilding, T+264),
+					assignedRequest(riderA, kezarStadium, coitTower, T+200, carID),
+					assignedRequest(riderB, unionSquare, coitTower, T+200, carID),
+				},
+			}
+			if changes := match(t, "base_dispatch.toml", in); len(changes) != 0 {
+				t.Fatalf("want no plan change, got %+v", changes)
+			}
+		})
+	}
+}
+
+// The en_route car is free at its last dropoff's eta_at, which the core
+// computes along the whole plan (drive to the pending pickup, pickup dwell,
+// drive to the dropoff). The forward wait is that remaining time plus the
+// dropoff dwell plus the leg from the last dropoff to the new pickup, so the
+// pending pickup is counted once, through the plan.
+//
+// now = T+264; pending pickup T+400, last dropoff at Coit Tower T+594; dropoff
+// dwell 20 s. Forward W = (594 − 264) + 20 + 131 = 481 (leg Coit Tower to the
+// Ferry Building). Using the pickup's eta_at would give 287; adding the pickup
+// leg again would give more than 481.
+func TestEnRouteForwardWaitUsesLastDropoffEta(t *testing.T) {
+	car := enRouteCar("car_at_kezar_stadium", paintedLadies, "kezar_stadium_to_coit_tower", unionSquare, T+400, coitTower, T+594)
+	settings := testSettings()
+	settings.DropoffDwellSeconds = 20
+	in := model.MatchInput{
+		Now: T + 264, Trigger: model.TriggerRequest, Settings: settings, Router: newFakeRouter(t).straightLine(paintedLadies, unionSquare, coitTower, ferryBuilding),
+		Supplies: []model.SupplyView{car},
+		Requests: []model.RequestView{
+			openRequest("coit_tower_to_ferry_building", ferryBuilding, unionSquare, T+264),
+			assignedRequest("kezar_stadium_to_coit_tower", kezarStadium, coitTower, T+200, "car_at_kezar_stadium"),
+		},
+	}
+	m := initMatcher(t, readConfig(t, "base_dispatch.toml"), in)
+	changes := m.Match(in)
+	if got := assignedTo(changes, "coit_tower_to_ferry_building"); got != "car_at_kezar_stadium" {
+		t.Fatalf("assigned to %q, want car_at_kezar_stadium (forward dispatch); changes %+v", got, changes)
+	}
+	summary, err := m.Summary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := decisionFor(t, summary, "coit_tower_to_ferry_building")
+	if row["candidate_kind"] != "forward_dispatch" {
+		t.Fatalf("candidate_kind %q, want forward_dispatch", row["candidate_kind"])
+	}
+	if row["wait_estimate_seconds"] != "481" {
+		t.Errorf("wait_estimate_seconds %q, want 481 = (594 − 264) + dropoff dwell 20 + leg 131", row["wait_estimate_seconds"])
+	}
+}
