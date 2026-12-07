@@ -2,7 +2,10 @@ package dispatch
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -47,53 +50,70 @@ func repositionsIn(changes []model.PlanChange) map[string]model.Location {
 	return out
 }
 
-func TestRepositioningIsOffByDefaultAndKeepsTheConfigHash(t *testing.T) {
+func TestRepositioningIsOnByDefaultAndExplicitOffKeepsTheOldConfigHash(t *testing.T) {
 	in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
-	summarize := func(config []byte) model.MatcherSummary {
+	defaults := DefaultConfig()
+	if !defaults.RepositionEnabled || defaults.RepositionWaitSavedSeconds != 600 {
+		t.Fatalf("default reposition settings: enabled %v, wait saved %v; want on, 600", defaults.RepositionEnabled, defaults.RepositionWaitSavedSeconds)
+	}
+	if got := repositionsIn(initMatcher(t, nil, in).Match(in)); len(got) != 1 {
+		t.Fatalf("default config: want the idle car repositioned, got %v", got)
+	}
+	summaryOf := func(config []byte) model.MatcherSummary {
 		t.Helper()
 		m := initMatcher(t, config, in)
-		changes := m.Match(in)
-		if config == nil && len(repositionsIn(changes)) != 0 {
-			t.Fatalf("default config repositioned %v", changes)
-		}
+		m.Match(in)
 		summary, err := m.Summary()
 		if err != nil {
 			t.Fatal(err)
 		}
 		return summary
 	}
-	configFile := func(summary model.MatcherSummary) string {
-		for _, f := range summary.Files {
-			if f.Name == RepositionDecisionsFile {
-				t.Errorf("%s written with repositioning off", RepositionDecisionsFile)
-			}
-		}
+	var configFile string
+	hasRepositionFile := false
+	check := func(summary model.MatcherSummary) {
+		configFile, hasRepositionFile = "", false
 		for _, f := range summary.Files {
 			if f.Name == ConfigFile {
-				return string(f.Data)
+				configFile = string(f.Data)
+			}
+			if f.Name == RepositionDecisionsFile {
+				hasRepositionFile = true
 			}
 		}
-		t.Fatalf("no %s", ConfigFile)
-		return ""
 	}
-	defaults := summarize(nil)
-	if file := configFile(defaults); strings.Contains(file, "reposition") {
-		t.Fatalf("%s with repositioning off mentions repositioning:\n%s", ConfigFile, file)
+	on := summaryOf(nil)
+	check(on)
+	if !strings.Contains(strings.ReplaceAll(configFile, " ", ""), `"reposition_wait_saved_seconds":600`) {
+		t.Errorf("%s with repositioning on should record the reposition settings:\n%s", ConfigFile, configFile)
 	}
-	if _, ok := defaults.Fields["reposition_decisions"]; ok {
-		t.Error("matcher_summary.json has reposition_decisions with repositioning off")
+	if !hasRepositionFile || on.Fields["reposition_decisions"] == "" {
+		t.Error("repositioning on should write reposition_decisions.csv and count it in matcher_summary.json")
 	}
-	explicitOff := summarize([]byte("[dispatch]\nreposition_enabled = false\nreposition_zone_meters = 900\n"))
-	configFile(explicitOff)
-	if explicitOff.ConfigSHA256 != defaults.ConfigSHA256 {
-		t.Error("an explicit reposition_enabled = false changed the config hash")
+	explicitOff := []byte("[dispatch]\nreposition_enabled = false\nreposition_zone_meters = 900\n")
+	off := summaryOf(explicitOff)
+	check(off)
+	if strings.Contains(configFile, "reposition") || hasRepositionFile {
+		t.Errorf("repositioning off should leave no trace in the matcher outputs:\n%s", configFile)
 	}
-	m := initMatcher(t, repositionOn, in)
-	on, err := m.Summary()
+	if _, ok := off.Fields["reposition_decisions"]; ok {
+		t.Error("matcher_summary.json counts reposition decisions with repositioning off")
+	}
+	// An explicitly off config hashes as before repositioning existed: the
+	// JSON of the config without any reposition field.
+	offConfig, err := parseConfig(explicitOff)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if on.ConfigSHA256 == defaults.ConfigSHA256 {
+	old, err := json.Marshal(configFields(offConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(old)
+	if off.ConfigSHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("explicit off hash %s, want the pre-repositioning hash %s", off.ConfigSHA256, hex.EncodeToString(sum[:]))
+	}
+	if on.ConfigSHA256 == off.ConfigSHA256 {
 		t.Error("repositioning on must change the config hash")
 	}
 }

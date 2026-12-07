@@ -46,10 +46,12 @@ type Config struct {
 	LockForwardDispatch                bool    `toml:"lock_forward_dispatch" json:"lock_forward_dispatch"`
 	AuditRegret                        bool    `toml:"audit_regret" json:"audit_regret"`
 
-	// Supply repositioning (docs/spec.md, Repositioning). Off by default.
+	// Supply repositioning (docs/spec.md, Repositioning). On by default, with
+	// the locked tuned settings (reposition_wait_saved_seconds 600).
 	// These fields are left out of the canonical JSON, and so of the config
 	// hash and dispatch_config.json, while reposition_enabled is false, so
-	// runs with repositioning off keep their bytes.
+	// runs that switch repositioning off keep the bytes and hash of runs from
+	// before repositioning existed.
 	RepositionEnabled              bool    `toml:"reposition_enabled" json:"-"`
 	RepositionZoneMeters           int64   `toml:"reposition_zone_meters" json:"-"`
 	RepositionMaxMeters            int64   `toml:"reposition_max_meters" json:"-"`
@@ -151,7 +153,7 @@ func DefaultConfig() Config {
 		ForwardDispatchMaxRemainingSeconds: 900,
 		ForwardDispatchMaxChain:            1,
 		ForwardDispatchMaxExtraWaitSeconds: 600,
-		RepositionEnabled:                  false,
+		RepositionEnabled:                  true,
 		RepositionZoneMeters:               1500,
 		RepositionMaxMeters:                3000,
 		RepositionMaxSeconds:               600,
@@ -161,7 +163,7 @@ func DefaultConfig() Config {
 		RepositionMinIdleSeconds:           0,
 		RepositionOfflineBufferSeconds:     300,
 		RepositionCompliance:               1.0,
-		RepositionWaitSavedSeconds:         300,
+		RepositionWaitSavedSeconds:         600,
 	}
 }
 
