@@ -244,6 +244,50 @@ Cases 18 to 23 are in `tests/driver_behavior_test.go`. `return_to_origin.toml` i
 - **Fixtures:** `return_to_origin.toml`, `one_car_at_kezar_stadium_offline_early.csv`, `single_trip.csv`
 - **Assert:** the last row is `offline` at T+654 at Coit Tower, with no `reposition_started` rows.
 
+### Matcher repositioning
+
+Cases 57 to 64 are in `tests/matcher_reposition_test.go`, with the test matchers, driver behaviors and router in `tests/matcher_reposition_plugins_test.go`. The `matcher_reposition*.toml` settings tick every 60 s from T+60 (`batch_matching_interval_seconds = 60`), use zero dwell at 10 m/s on straight lines and keep running after the last trip. The test matchers match requests with greedy and, on batch ticks, send every idle or repositioning car without a plan change to one target: Union Square on every tick (`reposition_to_union_square_repeating_matcher`), or Union Square, the Ferry Building or Kezar Stadium once per car. The first tick after the T+654 dropoff at Coit Tower is T+660. Supply `one_car_at_kezar_stadium_offline_during_return.csv` (`offline_at = T+954`) keeps the run going past the dropoff where nothing else would.
+
+### 57. `matcher_repositions_idle_car`
+
+- **Fixtures:** `matcher_reposition.toml`, `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
+- **Assert:** one `reposition_started` at T+660 (`state_after = repositioning`, `planned_polyline` set, `plan` and `request_id` empty), and one `reposition_arrived` at T+821 at Union Square. The same target, sent again on every tick, logs nothing. No `plan_rejected`. `idle_meters = 1608`, `idle_seconds = 360`.
+
+### 58. `return_to_origin_car_drives_home_after_matcher_target`
+
+- **Fixtures:** `matcher_reposition_return_to_origin.toml` (`reposition_to_union_square_once_matcher`, `return_to_origin`), `one_car_at_kezar_stadium.csv`, `single_trip.csv`
+- **Assert:** `reposition_started` rows at T+654 (on_idle, home), T+660 (the matcher's redirect from 60 m along, `odometer_meters = 6000`) and T+817 (on_idle after arriving at Union Square, home). `reposition_arrived` at Union Square, then at Kezar Stadium at T+1308. `idle_meters = 6533`. At T+660 the matcher's supply view shows `state = repositioning` with `reposition_target` Kezar Stadium, and no `offline_at`.
+
+### 59. `invalid_matcher_repositions_are_rejected`
+
+- **Fixtures:** `matcher_reposition_invalid.toml` (`invalid_reposition_matcher`), `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
+- **Assert:** `plan_rejected` at T+120 (car on its trip), T+660 (latitude not a number), T+720 (a plan and a target together), T+780 (two changes for one car) and T+840 (latitude 95). The trip is unchanged (dropoff T+654). The valid target at T+900 starts the only `reposition_started`.
+
+### 60. `driver_declines_matcher_reposition`
+
+- **Fixtures:** `matcher_reposition_declined.toml` (driver behavior `decline_reposition_driver`), `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
+- **Assert:** one `plan_declined` at T+660 with `state_after = idle`, no `reposition_started`, `idle_meters = 0`.
+
+### 61. `driver_overrides_matcher_reposition`
+
+- **Fixtures:** `matcher_reposition_overridden.toml` (driver behavior `override_reposition_to_ferry_building_driver`), `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
+- **Assert:** one `reposition_started`, and `reposition_arrived` at the Ferry Building, not Union Square.
+
+### 62. `unroutable_matcher_reposition_keeps_earlier_reposition`
+
+- **Fixtures:** `matcher_reposition_router_failure.toml` (`return_to_origin`, a straight-line router that can't route to the Ferry Building, `reposition_to_ferry_building_once_matcher`), `one_car_at_kezar_stadium.csv`, `single_trip.csv`
+- **Assert:** `reposition_rejected` at T+660 with `state_after = repositioning`; the car keeps driving home and arrives at Kezar Stadium at T+1248 as in case 19, `idle_meters = 5940`.
+
+### 63. `car_is_assigned_mid_matcher_reposition`
+
+- **Fixtures:** `matcher_reposition_to_kezar.toml` (`reposition_to_kezar_once_matcher`), `one_car_at_kezar_stadium.csv`, `second_trip_requested_mid_return.csv`
+- **Assert:** `reposition_started` at T+660; at T+954 `plan_updated` (`state_after = en_route`, `odometer_meters = 8880`) ends it 294 s, or 2940 m, along. No `reposition_arrived`, `pickup_distance_meters = 2940`, `idle_meters = 2940`.
+
+### 64. `car_goes_offline_during_matcher_reposition`
+
+- **Fixtures:** `matcher_reposition_to_kezar.toml`, `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
+- **Assert:** the last row is `offline` at T+954 with `odometer_meters = 8880` and no `reposition_arrived`; `idle_meters = 2940`. The matcher's supply view carries `offline_at = T+954`.
+
 ### Candidate pruning
 
 Component tests call the `greedy_nearest_eta` matcher directly with a fake router that prices every leg at 100 s, so every car has the same pickup time and only pruning decides. Points are in downtown Austin.

@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"math"
 	"time"
 
 	"github.com/realjonathanhester/ride-hailing-simulator/model"
@@ -18,7 +19,11 @@ func (s *Simulator) match(trigger string) {
 			continue
 		}
 		location, _ := s.position(c)
-		view := model.SupplyView{SupplyID: id, Location: location, State: c.state(), NumAvailableSeats: c.capacity, SeatsInUse: c.seatsInUse}
+		view := model.SupplyView{SupplyID: id, Location: location, State: c.state(), NumAvailableSeats: c.capacity, SeatsInUse: c.seatsInUse, OfflineAt: c.input.OfflineAt}
+		if c.phase == phaseRepositioning {
+			target := c.repositionTarget
+			view.RepositionTarget = &target
+		}
 		for _, stop := range c.stops {
 			view.Plan = append(view.Plan, model.Waypoint{RequestID: stop.RequestID, Type: stop.Type, Location: stop.location, EtaAt: stop.etaAt, NumRequestedSeats: stop.seats})
 		}
@@ -206,15 +211,30 @@ func (s *Simulator) validChange(c *car, plan []model.Stop) bool {
 
 func (s *Simulator) applyChanges(changes []model.PlanChange) {
 	proposed := map[string][]model.Stop{}
+	repositions := map[string]model.Location{}
 	rejected := map[string]bool{}
 	for _, change := range changes {
 		if _, ok := s.cars[change.SupplyID]; !ok {
 			continue
 		}
-		if _, duplicate := proposed[change.SupplyID]; duplicate {
+		_, duplicatePlan := proposed[change.SupplyID]
+		_, duplicateReposition := repositions[change.SupplyID]
+		if duplicatePlan || duplicateReposition {
 			rejected[change.SupplyID] = true
 		}
+		if change.Reposition != nil {
+			if len(change.Plan) > 0 {
+				rejected[change.SupplyID] = true
+			}
+			repositions[change.SupplyID] = *change.Reposition
+			continue
+		}
 		proposed[change.SupplyID] = change.Plan
+	}
+	for id, target := range repositions {
+		if !s.validReposition(s.cars[id], target) {
+			rejected[id] = true
+		}
 	}
 	for id, plan := range proposed {
 		if rejected[id] {
@@ -374,6 +394,14 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 					s.log(s.cars[id], "plan_rejected", "", nil)
 				}
 			}
+			// A rejected linked batch takes its repositions with it.
+			for _, id := range s.carOrder {
+				_, planned := proposed[id]
+				if _, ok := repositions[id]; ok && !planned {
+					s.sync(s.cars[id])
+					s.log(s.cars[id], "plan_rejected", "", nil)
+				}
+			}
 			return
 		}
 		previousOwners := map[string]string{}
@@ -408,6 +436,7 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 			accepted = append(accepted, p.car)
 		}
 		s.reconcileAssignments(accepted, previousOwners)
+		s.applyRepositions(repositions, proposed, rejected)
 		return
 	}
 
@@ -464,6 +493,63 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 		accepted = append(accepted, c)
 	}
 	s.reconcileAssignments(accepted, previousOwners)
+	s.applyRepositions(repositions, proposed, rejected)
+}
+
+// validReposition checks a matcher reposition against the car before the
+// batch: online, not going offline, an empty plan, and a finite target on
+// the globe.
+func (s *Simulator) validReposition(c *car, target model.Location) bool {
+	if !c.online || c.offline || c.goingOffline || len(c.stops) > 0 {
+		return false
+	}
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	return finite(target.Lat) && finite(target.Lng) && target.Lat >= -90 && target.Lat <= 90 && target.Lng >= -180 && target.Lng <= 180
+}
+
+// applyRepositions carries out matcher repositions after the batch's plan
+// changes, in supply order. A car that also had a plan change in the batch
+// was a duplicate, already logged as plan_rejected. A target equal to where
+// the car is (idle) or to its current target (repositioning) is a no-op.
+// The driver behavior may decline or override; see docs/spec.md, Matcher
+// repositioning.
+func (s *Simulator) applyRepositions(repositions map[string]model.Location, proposed map[string][]model.Stop, rejected map[string]bool) {
+	if len(repositions) == 0 {
+		return
+	}
+	for _, id := range s.carOrder {
+		target, ok := repositions[id]
+		if !ok {
+			continue
+		}
+		if _, planned := proposed[id]; planned {
+			continue
+		}
+		c := s.cars[id]
+		if rejected[id] || !s.validReposition(c, target) {
+			s.sync(c)
+			s.log(c, "plan_rejected", "", nil)
+			continue
+		}
+		location, _ := s.position(c)
+		if target == location || (c.phase == phaseRepositioning && target == c.repositionTarget) {
+			continue
+		}
+		if responder, ok := s.behavior.(model.RepositionResponder); ok {
+			chosen := responder.OnRepositionOffered(s.driverState(c), target)
+			if chosen == nil || *chosen == location {
+				s.sync(c)
+				s.log(c, "plan_declined", "", nil)
+				continue
+			}
+			target = *chosen
+			if c.phase == phaseRepositioning && target == c.repositionTarget {
+				continue
+			}
+		}
+		s.sync(c)
+		s.startReposition(c, target)
+	}
 }
 
 // routePlan computes the routed waypoints for a plan without installing it.

@@ -24,7 +24,7 @@ A deterministic discrete-event simulator that replays rider requests against a f
 Replay a time-ordered sequence of rideshare requests against a fleet of supply (cars). Use the result to evaluate matching strategies on rider wait, trip efficiency and fleet utilization. Matching and routing are plug-ins; the simulator owns time, state, location interpolation and logging.
 
 - In scope: the event clock, request and supply lifecycles, rider cancellations, plan execution, interpolating positions, output logs and summary metrics.
-- Out of scope (v1): pricing, traffic that changes during a route, and rider walking. Idle repositioning comes from plans the matcher sends or from the [driver behavior](#driver-behavior) plugin. No built-in plugin declines offers yet.
+- Out of scope (v1): pricing, traffic that changes during a route, and rider walking. Idle repositioning comes from [reposition changes the matcher sends](#matcher-repositioning) or from the [driver behavior](#driver-behavior) plugin. No built-in plugin declines offers yet.
 
 ## Conventions
 
@@ -169,7 +169,7 @@ The simulator validates the **complete matcher batch** against the proposed post
 
 After a handoff dropoff the rider becomes `waiting_for_handoff` and the matcher is called once so an onward car can be assigned immediately. There are no deferred/opaque pending plans. If an onward car goes offline before pickup, or a matcher drops that onward pickup, the core removes only the pending onward pickup (never an aboard rider's dropoff), clears `assigned_at` / ETA, leaves the rider `waiting_for_handoff` unassigned, logs `stop_removed`, and lets later matcher calls rematch. The handoff timeout guarantees eventual resolution.
 
-Supply states are `offline`, `idle` (online with no plan, standing still), `repositioning` (online with no plan, driving to a target its [driver behavior](#driver-behavior) chose), `en_route` (next stop is a pickup and no rider is aboard), `on_trip` (at least one rider aboard), and `going_offline` (past offline_at but still finishing its plan).
+Supply states are `offline`, `idle` (online with no plan, standing still), `repositioning` (online with no plan, driving to a target its [driver behavior](#driver-behavior) or the [matcher](#matcher-repositioning) chose), `en_route` (next stop is a pickup and no rider is aboard), `on_trip` (at least one rider aboard), and `going_offline` (past offline_at but still finishing its plan).
 
 ## Routing hook
 
@@ -212,9 +212,9 @@ Optional extensions a router may implement; callers use them when present and fa
 | | Shape |
 |---|---|
 | Input | `now`, `trigger` (`request`, `supply_online`, `supply_offline` or `batch_tick`), the settings, every online supply, every open request (requested or assigned, not yet picked up, not canceled), and the routing handle |
-| Supply view | `{supply_id, location, state, num_available_seats, seats_in_use, plan}`. The plan lists each waypoint as `{request_id, type: pickup\|dropoff, location, eta_at}` for every remaining stop |
+| Supply view | `{supply_id, location, state, num_available_seats, seats_in_use, plan, reposition_target?, offline_at?}`. The plan lists each waypoint as `{request_id, type: pickup\|dropoff, location, eta_at}` for every remaining stop. `reposition_target` is set only while `state = repositioning` (whoever chose it); `offline_at` is the supply input's, when it has one. Both are read-only |
 | Request view | `{request_id, requested_at, origin, destination, num_requested_seats, status, supply_id, assigned_at, cancel_at, handoff_location?, realized_aboard_distance_meters}`. `cancel_at` is the earliest time a wait limit will cancel it. `realized_aboard_distance_meters` is the sum of completed trip-leg distances (exact O→…→H after a handoff dropoff); read-only for matchers |
-| Output | A list of plan changes: `{supply_id, plan}`, where `plan` is the ordered list of stops, each `{request_id, type, location?}` (`location` optional). An empty list means no supply state changes (a no-op) |
+| Output | A list of plan changes: `{supply_id, plan, reposition?}`, where `plan` is the ordered list of stops, each `{request_id, type, location?}` (`location` optional), and `reposition` is an optional target for a car with an empty plan (see [Matcher repositioning](#matcher-repositioning)). An empty list means no supply state changes (a no-op) |
 | Open requests | Also includes `waiting_for_handoff` riders. `handoff_location` is set on those views |
 
 The matcher sends only the ordered stops. The simulator starts the plan from the car's current location and adds the route and the ETA of each stop; that full plan is what the matcher sees on its next call.
@@ -228,6 +228,20 @@ The matcher sends only the ordered stops. The simulator starts the plan from the
 - With reassignment off, an assigned request can't be moved to another car or dropped from its plan.
 - A request is in at most one plan.
 - An invalid change is rejected as a whole and logged as `plan_rejected`; the supply keeps its previous plan.
+
+### Matcher repositioning
+
+A matcher can send a car with an empty plan somewhere with no request attached: a plan change with `reposition` set to a location and `plan` empty. Matchers that never set it are unchanged and their outputs are byte-identical.
+
+- **When.** On any matcher call: `request`, `supply_online`, `supply_offline` and `batch_tick`. There is no separate trigger when a car goes idle. Without batch ticks the matcher runs only when a request arrives or a car goes online or offline, so in a stretch with no requests there may be no matcher calls at all, and a car that just dropped off waits, standing still or under its driver behavior, until the next call. Set `batch_matching_interval_seconds` for a fixed cadence.
+- **Valid targets.** The car must be online, not `going_offline`, and have an empty plan (`idle` or `repositioning`), checked against the state before the batch like plan changes. The target must be a finite latitude in [-90, 90] and longitude in [-180, 180]. Anything else is `plan_rejected`, and so is a change that sets both `plan` (non-empty) and `reposition`, an empty `plan` with `reposition` for a car that has stops (no "unassign and reposition" in one change), and two changes for one car in a batch. The core has no shift-end rule: a target the car can't reach before `offline_at` is accepted, and offline wins as below.
+- **No-ops.** A target equal to an idle car's location, or to a repositioning car's current target, changes nothing and logs nothing. A matcher can't stop a reposition in place.
+- **Order.** Repositions are applied after the batch's plan changes, in `supply_id` order. A rejected all-or-nothing handoff batch rejects its repositions too.
+- **Driver behavior decides.** Before a valid reposition is applied, a driver behavior that implements `on_reposition_offered(car, target)` may accept (return the target), decline (return nothing or the car's location: `plan_declined`, and the car keeps doing what it was doing) or override (return another location, and the car drives there instead). Plugins that don't implement it, including `simple` and `return_to_origin`, accept.
+- **Carried out as any reposition.** An accepted target starts a [reposition](#repositioning) with the same `reposition_started` row, state, movement, arrival, accounting and assignability as one from `on_idle`. A car already repositioning is redirected from its interpolated position, and the new row's `driven_polyline` shows how far it got. If the router can't route it, the car logs `reposition_rejected` and keeps its previous state: standing still, or driving to its earlier target.
+- **Precedence**, highest first: `offline_at` ends any reposition where the car is; an accepted matcher plan with stops ends any reposition; the driver behavior's answer to a matcher reposition; an accepted matcher reposition replaces the driver's own reposition in progress; `on_idle` is the fallback, called exactly when it always is (the plan becomes empty, or on `reposition_arrived`, including arrival at a matcher's target). It isn't called when a matcher reposition is accepted.
+- **With `return_to_origin`.** Because `on_idle` runs on every arrival, a `return_to_origin` car sent somewhere by the matcher drives home as soon as it gets there, until the matcher sends it elsewhere. A matcher that repositions cars is usually paired with `simple`.
+- **Logging.** No new actions or columns. The event log doesn't say whether the matcher or the driver behavior chose a reposition; a matcher that needs that keeps its own record (the dispatch matcher writes one).
 
 ### Matcher lifecycle (optional)
 
@@ -290,6 +304,7 @@ Every hook gets a `DriverState`: `{now, supply_id, state, location, online_locat
 |---|---|---|
 | `on_assignment_offered(car, plan)` | Before a valid matcher plan change that adds at least one pickup the car doesn't already have is applied | `accept: bool`. Declining rejects the whole change: the car keeps its previous plan and logs `plan_declined`. Requests the change would have moved stay where they were, or become `requested` if their old car's plan dropped them |
 | `on_idle(car)` | Whenever the car's plan becomes empty while it's online and not `going_offline`: after a dropoff, after a cancellation or unassignment empties it, and on `reposition_arrived` | An optional reposition target. Nothing, or the car's current location, means stand still |
+| `on_reposition_offered(car, target)` (optional) | Before a valid [matcher reposition](#matcher-repositioning) is applied | The target to accept it, nothing or the car's location to decline it (`plan_declined`), or another location to drive there instead. Plugins that don't implement it accept |
 
 Plugins must be deterministic: the same inputs give the same answers, with no wall clock and no unseeded randomness. Future behaviors (declining offers, choosing when to go online or offline, choosing reposition targets from demand) extend this interface with new hooks that default to today's behavior.
 
@@ -302,13 +317,13 @@ Plugins must be deterministic: the same inputs give the same answers, with no wa
 
 ### Repositioning
 
-- **Start.** When `on_idle` returns a target different from the car's location, the simulator routes there from the current location and logs `reposition_started` (`state_after = repositioning`, `planned_polyline` set, `plan` empty). It comes right after the `idle` row at the same second.
+- **Start.** When `on_idle` returns a target different from the car's location (or the matcher sends one the driver accepts; see [Matcher repositioning](#matcher-repositioning)), the simulator routes there from the current location and logs `reposition_started` (`state_after = repositioning`, `planned_polyline` set, `plan` empty). It comes right after the `idle` row at the same second.
 - **Movement.** The car moves along the route and is interpolated like any driving car.
 - **Arrival.** At the end of the route it logs `reposition_arrived` (`state_after = idle`) and `on_idle` is called again. A reposition arrival sorts with dropoffs in the tie-break.
 - **Assignable.** A repositioning car is open to the matcher on every call, including batch ticks. The matcher sees `state = repositioning`, its interpolated location and an empty plan, so its ETAs are measured from where the car is now. Any accepted plan change ends the reposition at that point and routes from there. The `plan_updated` row's `driven_polyline` shows how far it got. Pooling, reassignment and batching rules don't change, because a repositioning car never has stops.
 - **Going offline.** If `offline_at` arrives while the car is repositioning, its plan is empty, so it goes `offline` immediately at its interpolated position, as an idle car would. A `going_offline` car never repositions.
 - **Accounting.** Repositioning time and distance count as idle (`idle_seconds`, `idle_meters`) and as deadhead. Reposition arrivals are internal events, so they never call the matcher, and they keep the run going. With `stop_when_requests_resolved = false`, `simulation_end_at` includes a final return trip; with the default early stop the run ends at the last dropoff or cancellation and a repositioning car goes offline wherever it is then.
-- **Router errors.** If the router can't route the reposition, the car logs `reposition_rejected` and stays idle.
+- **Router errors.** If the router can't route the reposition, the car logs `reposition_rejected` and stays idle (a car the matcher was redirecting keeps its earlier reposition).
 
 ### Registering external hooks
 
@@ -380,7 +395,7 @@ Non-handoff-configured runs omit these columns and `trip_legs.csv`, so existing 
 |---|---|
 | `supply_id` | The car |
 | `at` | When the action happened |
-| `action` | One of `online`, `plan_updated`, `plan_rejected`, `plan_declined` (the driver behavior declined it), `arrived_pickup`, `pickup`, `arrived_dropoff`, `dropoff`, `stop_removed` (the rider canceled), `idle`, `reposition_started`, `reposition_arrived`, `reposition_rejected`, `offline` |
+| `action` | One of `online`, `plan_updated`, `plan_rejected`, `plan_declined` (the driver behavior declined a plan or a matcher reposition), `arrived_pickup`, `pickup`, `arrived_dropoff`, `dropoff`, `stop_removed` (the rider canceled), `idle`, `reposition_started`, `reposition_arrived`, `reposition_rejected`, `offline` |
 | `lat` | Car latitude at the action |
 | `lng` | Car longitude at the action |
 | `state_after` | Car state after the action |
@@ -492,3 +507,4 @@ _Pooling on_
 11. **Austin first.** The road extract is the Geofabrik Texas file cropped to the Austin metro box `-98.20,29.90,-97.33,30.82` (every point in the Austin weekday benchmark plus about 10 km of margin).
 12. **Candidate pruning by straight-line distance.** With OSRM, every matching decision priced every online car, so a full Austin run took over 26 minutes against 75 s on straight lines. `[matching] max_candidate_cars` keeps the N nearest cars by haversine distance before any router call. Haversine is free and ranks cars close to road time in a city, though a car across a river can be pruned even when its road time ties or beats a kept car's. Open and busy cars get separate limits of N each, so a nearby busy car never crowds out every idle car or the other way round. One setting serves both sets because a second knob had no observed use. The default stays 0 (no pruning) so every existing output is byte-identical.
 13. **Live progress on stderr.** Status is a display concern, so it writes only to stderr and is on by default. The horizon for the percent bar is the latest input timestamp, which is known up front and stays fixed for the run; finishing work after that shows 100%. A terminal gets an in-place redraw so logs stay readable; pipes and files get plain lines. `-progress=false` keeps batch jobs and tests quiet.
+14. **Matcher repositioning is an optional output field.** A matcher sees every idle and repositioning car on every call, so a `reposition` field on its plan change lets it send empty cars toward demand without a new stop type, a second interface or a new trigger. One output keeps one set of batch rules (one change per car, `plan_rejected`, `plan_declined`), and adds no matcher calls, so call counts and timings don't change. The car then runs the existing repositioning path, with no new state, events or columns. The driver behavior keeps the last word through the optional `on_reposition_offered`, and `on_idle` stays the fallback, called exactly as before. Matchers that leave the field unset produce byte-identical outputs.

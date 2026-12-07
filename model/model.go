@@ -227,6 +227,13 @@ type SupplyView struct {
 	NumAvailableSeats int
 	SeatsInUse        int
 	Plan              []Waypoint
+	// RepositionTarget is where the car is driving while State is
+	// repositioning, whether its driver behavior or a matcher chose it. Nil
+	// in every other state. Read-only for matchers.
+	RepositionTarget *Location
+	// OfflineAt is the supply input's offline_at, nil when it has none.
+	// Read-only for matchers.
+	OfflineAt *int64
 }
 
 // RequestView is the matcher's view of one open request.
@@ -259,10 +266,16 @@ type MatchInput struct {
 	Router   Router
 }
 
-// PlanChange replaces one supply's plan.
+// PlanChange replaces one supply's plan, or sends a car with an empty plan
+// somewhere with no request attached.
 type PlanChange struct {
 	SupplyID string
 	Plan     []Stop
+	// Reposition, when set, asks a car whose plan is empty (idle or already
+	// repositioning) to drive to this location. Plan must then be empty. Nil,
+	// as every matcher that doesn't reposition leaves it, changes nothing.
+	// See docs/spec.md, Matcher repositioning.
+	Reposition *Location
 }
 
 // Matcher is the matching hook.
@@ -391,6 +404,17 @@ type DriverBehavior interface {
 	// unassignment, or arriving at a reposition target). A non-nil result
 	// starts a reposition to that location; nil stays put.
 	OnIdle(car DriverState) *Location
+}
+
+// RepositionResponder is an optional DriverBehavior extension. Plugins that
+// don't implement it accept every matcher reposition.
+type RepositionResponder interface {
+	// OnRepositionOffered is called before a valid matcher reposition is
+	// applied. Returning target accepts it; nil or the car's current location
+	// declines it (the car logs plan_declined and keeps doing what it was
+	// doing); any other location overrides it, and the car drives there
+	// instead.
+	OnRepositionOffered(car DriverState, target Location) *Location
 }
 
 // SettingsReader returns validated settings.
