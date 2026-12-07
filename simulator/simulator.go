@@ -887,13 +887,23 @@ func (s *Simulator) reposition(c *car) {
 	if target == nil || *target == c.baseLocation {
 		return
 	}
-	legs, err := s.route(c.baseLocation, []model.Location{*target})
+	s.startReposition(c, *target)
+}
+
+// startReposition routes a synced car with an empty plan from where it is to
+// target and starts driving there, for the driver behavior's on_idle and for
+// matcher repositions alike. A car already repositioning is redirected from
+// its current position. If the router fails, the car logs
+// reposition_rejected and keeps its previous state (standing still, or its
+// earlier reposition).
+func (s *Simulator) startReposition(c *car, target model.Location) {
+	legs, err := s.route(c.baseLocation, []model.Location{target})
 	if err != nil {
 		s.log(c, "reposition_rejected", "", nil)
 		return
 	}
-	c.phase, c.repositionTarget = phaseRepositioning, *target
-	planned, paths := plannedGeometry(c.baseLocation, []model.Location{*target}, legs)
+	c.phase, c.repositionTarget = phaseRepositioning, target
+	planned, paths := plannedGeometry(c.baseLocation, []model.Location{target}, legs)
 	c.startLeg(legs[0].DistanceMeters, s.now+legs[0].DurationSeconds, paths[0])
 	c.version++
 	s.push(&event{at: c.legEndAt, priority: priorityDropoff, id: c.input.SupplyID, kind: eventArrive, version: c.version})

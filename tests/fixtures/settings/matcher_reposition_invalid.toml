@@ -1,0 +1,17 @@
+# Matcher repositioning plumbing (docs/test_specs.md, matcher repositioning cases)
+[simulation]
+pooling_enabled = false
+reassignment_enabled = true
+batch_matching_interval_seconds = 60
+pickup_dwell_seconds = 0
+dropoff_dwell_seconds = 0
+default_num_requested_seats = 1
+default_num_available_seats = 4
+average_speed_meters_per_second = 10.0
+# Keep running after the last trip so the repositions finish.
+stop_when_requests_resolved = false
+
+[hooks]
+matching = "invalid_reposition_matcher"
+driver_behavior = "simple"
+routing = "straight_line"
