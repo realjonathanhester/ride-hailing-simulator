@@ -485,7 +485,7 @@ func (s *Simulator) apply(e *event) {
 		c.path = []model.Location{c.baseLocation}
 		c.pathStops = map[int]bool{}
 		s.log(c, "online", "", nil)
-		s.match(model.TriggerSupplyOnline)
+		s.matchTriggeredBy(model.TriggerSupplyOnline, e.id)
 	case eventSupplyOffline:
 		c := s.cars[e.id]
 		if !c.online {

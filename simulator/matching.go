@@ -8,11 +8,18 @@ import (
 )
 
 func (s *Simulator) match(trigger string) {
+	s.matchTriggeredBy(trigger, "")
+}
+
+// matchTriggeredBy is match for a trigger caused by one car: supply_online
+// passes the car that came online, which reaches the matcher as
+// MatchInput.TriggerSupplyID. Every other trigger passes "".
+func (s *Simulator) matchTriggeredBy(trigger, supplyID string) {
 	if s.now < s.startAt {
 		return // the clock starts at the first requested_at
 	}
 	s.matcherCalls[trigger]++
-	input := model.MatchInput{Now: s.now, Trigger: trigger, Settings: s.settings, Router: s.router}
+	input := model.MatchInput{Now: s.now, Trigger: trigger, TriggerSupplyID: supplyID, Settings: s.settings, Router: s.router}
 	for _, id := range s.carOrder {
 		c := s.cars[id]
 		if !c.online || c.offline {

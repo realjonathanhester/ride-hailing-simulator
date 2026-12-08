@@ -258,12 +258,16 @@ type RequestView struct {
 
 // MatchInput is everything the matcher sees on one call.
 type MatchInput struct {
-	Now      int64
-	Trigger  string
-	Settings Settings
-	Supplies []SupplyView  // sorted by supply_id
-	Requests []RequestView // sorted by request_id
-	Router   Router
+	Now     int64
+	Trigger string
+	// TriggerSupplyID is the car that just came online when Trigger is
+	// supply_online, and empty for every other trigger. Matchers that do not
+	// need it ignore it.
+	TriggerSupplyID string
+	Settings        Settings
+	Supplies        []SupplyView  // sorted by supply_id
+	Requests        []RequestView // sorted by request_id
+	Router          Router
 }
 
 // PlanChange replaces one supply's plan, or sends a car with an empty plan

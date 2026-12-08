@@ -37,7 +37,15 @@ func (cy *cycle) generate(r model.RequestView, current string) []*Candidate {
 	usable := func(car model.SupplyView) bool {
 		return car.SupplyID != current && car.NumAvailableSeats >= r.NumRequestedSeats
 	}
-	for _, i := range cy.carGrid.near(p, c.CandidateRadiusMeters) {
+	openNear, busyNear := cy.carGrid.near(p, c.CandidateRadiusMeters), cy.availabilityGrid.near(p, c.CandidateRadiusMeters)
+	if current != "" && cy.reassignOnlyCar != "" {
+		// new_car_only: the one car that just came online, found by supply_id.
+		openNear, busyNear = nil, nil
+		if i, ok := cy.supplyIndex(cy.reassignOnlyCar); ok {
+			openNear, busyNear = []int{i}, []int{i}
+		}
+	}
+	for _, i := range openNear {
 		car := cy.supplies[i]
 		if usable(car) && cy.isOpen(car) {
 			if d := routing.HaversineMeters(car.Location, p); d <= c.CandidateRadiusMeters {
@@ -45,7 +53,7 @@ func (cy *cycle) generate(r model.RequestView, current string) []*Candidate {
 			}
 		}
 	}
-	for _, i := range cy.availabilityGrid.near(p, c.CandidateRadiusMeters) {
+	for _, i := range busyNear {
 		car := cy.supplies[i]
 		if !usable(car) {
 			continue
@@ -92,6 +100,12 @@ func (cy *cycle) generate(r model.RequestView, current string) []*Candidate {
 		}
 	}
 	return out
+}
+
+// supplyIndex is the position of a car in cy.supplies (sorted by supply_id).
+func (cy *cycle) supplyIndex(supplyID string) (int, bool) {
+	i := sort.Search(len(cy.supplies), func(i int) bool { return cy.supplies[i].SupplyID >= supplyID })
+	return i, i < len(cy.supplies) && cy.supplies[i].SupplyID == supplyID
 }
 
 // currentCandidate prices keeping the request on its car, for free, from
