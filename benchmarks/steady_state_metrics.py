@@ -14,6 +14,9 @@ Window: [first request + warm-up, last request + 1 s - cool-down), default warm-
   - completed, canceled and wait metrics use the requests whose requested_at is inside
     the window (a cohort, so a request that is made inside the window and finishes after
     it still counts).
+  - completed_by_dropoff counts completed trips by their dropoff time inside the window,
+    over all trips in trips.csv, whether or not the request was made inside the window
+    (a flow).
 
 Over the full window the rebuilt utilization and empty share equal run_summary.csv and
 supply_summary.csv exactly (--verify checks this).
@@ -118,10 +121,17 @@ def window_metrics(run_dir, window_start=-BIG, window_end=BIG):
     empty = meters["idle"] + meters["en_route"] + meters["repositioning"]
     total = empty + meters["on_trip"]
     with open(f"{run_dir}/trips.csv", newline="") as f:
-        trips = [t for t in csv.DictReader(f) if window_start <= int(t["requested_at"]) < window_end]
+        all_trips = list(csv.DictReader(f))
+    trips = [t for t in all_trips if window_start <= int(t["requested_at"]) < window_end]
     completed = [t for t in trips if t["status"] == "completed"]
     waits = [int(t["wait_seconds"]) for t in completed if t["wait_seconds"]]
+    pickups = [int(t["pickup_distance_meters"]) for t in completed if t.get("pickup_distance_meters")]
     return {"requests": len(trips), "completed": len(completed),
+            "completed_by_dropoff": sum(1 for t in all_trips if t["status"] == "completed" and t.get("dropoff_at")
+                                                    and window_start <= int(t["dropoff_at"]) < window_end),
+            "mean_pickup_meters": sum(pickups) / len(pickups) if pickups else None,
+            "empty_meters": empty, "on_trip_meters": meters["on_trip"], "on_trip_seconds": seconds["on_trip"],
+            "online_seconds": online,
             "canceled": sum(1 for t in trips if t["status"] == "canceled"),
             "median_wait": nearest_rank(waits, 0.5), "p90_wait": nearest_rank(waits, 0.9),
             "waits_over_600": sum(w > 600 for w in waits),
