@@ -56,6 +56,18 @@ Scenarios built from multi-day trip data follow these rules unless the README sa
 4. **Shift thinning.** For each sampled trip, keep its real shift with probability 1/(trips in that shift). This is a Horvitz–Thompson estimate that keeps the shift count and timing at the sample's scale without favoring long shifts. Shifts are mapped onto the synthetic day like the trips, so they may start before 00:00 or end after 24:00.
 5. **No driver IDs.** If the source has no driver IDs, size a fleet from peak demand with a recorded seed and document it.
 
+## Ramped supply (opt-in)
+
+The sampling method above clips every shift to the scenario window plus a lead and a finish buffer, so most cars are online from the first minute and many idle after the last request. That dilutes utilization and empty-driving share. A scenario may therefore ship an opt-in `supply_ramped.csv` and a `ramp_stats.json` beside its canonical `supply.csv`, built by `benchmarks/ramp_supply.py`:
+
+- **Canonical files never change.** A run uses the ramped fleet only when given `-supply .../supply_ramped.csv`, so the scenario's `supply_sha256`, its baselines and the immutability rule hold. The ramped file is a different supply input with its own hash.
+- **Edge-only by default.** Supply inside [first request, last request] is exactly the canonical supply. The start edge spreads the starts of cars that are online at the first request over the 15 min before it; the end edge pulls shift ends back after the last request while the fleet is above the needed curve. Every row is kept and the ramped fleet never exceeds the canonical fleet at any time, so peak fleet size is preserved.
+- **Needed curve.** Little's law over the set's own requests: a request keeps a car busy for its straight-line trip time plus a pickup allowance (120 s) plus dwells (45 s), and may need it 15 min before it is made. The target is scaled so its plateau equals the canonical peak, which keeps each set's own supply-to-demand ratio.
+- **Demand-following mode** (`--mode demand_following --slack S`) also trims inside the window; it is available for studies but not used by the committed files, because on `peak_under_tune` it keeps rider outcomes only with so much slack that it removes almost nothing beyond the edges.
+- **Deterministic.** A seeded draw (each set's build seed, recorded in `ramp_stats.json`) fixes the order of trimming. The same inputs and seed give byte-identical files.
+- **Rider outcomes.** With the dispatch matcher, edge-only ramped supply gives a byte-identical `trips.csv` on all six tune and hold sets. A matcher that reads a car's offline time can change a decision near the end of the window.
+- **Steady-state window.** For reporting, `benchmarks/steady_state_metrics.py` computes metrics offline over [first request + 20 min, last request] next to the full-run numbers. It never feeds back into the simulator.
+
 ## Licensing and provenance
 
 - The source must allow redistribution of derived data. Record the license and where it was confirmed; if the original page is gone, cite a mirror that states it.

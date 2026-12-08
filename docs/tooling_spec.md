@@ -15,6 +15,7 @@ A local web app for exploring simulation outputs, served by the `rhs` binary. It
 - [5. Matching decisions](#5-matching-decisions)
 - [6. Playback](#6-playback)
 - [Map icons](#map-icons)
+- [Offline benchmark tools](#offline-benchmark-tools)
 - [Decisions](#decisions)
 
 ## Goal and non-goals
@@ -310,6 +311,19 @@ Every map uses the same small inline SVG icons, drawn for this project and embed
 With a Map ID they're advanced-marker content; without one they're classic marker icons. Icons are anchored at the point they mark: the person's feet, the flag pole's base, the pin's tip and the car's center.
 
 Google's own POI and transit icons are hidden (`clickableIcons: false`, and on raster maps a style that turns off `poi` and `transit` label icons) so they can't be mistaken for request icons; with a Map ID, hide them in the map style. In playback, when a car has a row exactly at the playhead, the segment starting there wins, so a pickup at T+0 shows the car as on trip next to its flag.
+
+## Offline benchmark tools
+
+Two standard-library Python tools sit beside the benchmark builders in `benchmarks/`. Neither is part of the simulator or the viewer; they read and write CSV and JSON files only.
+
+| Tool | Purpose | Interface |
+|---|---|---|
+| `ramp_supply.py` | Writes an opt-in `supply_ramped.csv` and a `ramp_stats.json` beside a set's canonical supply. | `ramp_supply(requests_csv, supply_csv, out_csv, *, mode="edge_only", slack=1.0, edge_cars=0, pre_position_seconds=900, ramp_lead_seconds=900, min_shift_seconds=900, seed=1, stats_path=None)` returns the stats dictionary. CLI: `--set DIR` or `--all BENCHMARKS_DIR`, `--mode edge_only\|demand_following`, `--slack`, `--edge-cars`, `--seed` (default: the set's build seed), `--out`, `--stats`. |
+| `steady_state_metrics.py` | Reports a finished run's metrics over the full run and over a steady-state window, side by side. | `window_metrics(run_dir, window_start, window_end)`, `steady_window(requests_csv, warm_up_seconds=1200, cool_down_seconds=0)`, `table(...)`. CLI: `--requests FILE --run LABEL=DIR ... [--warm-up-seconds] [--cool-down-seconds] [--verify]`. |
+
+- **`ramp_stats.json`** records the parameters and seed, `level_scale`, the peak fleet size in total and inside the request window (canonical and ramped), car-hours canonical and ramped, `car_hours_removed` before the first request, inside the request window and after the last request, and `fleet_curve`: online cars at every minute from `start_epoch`, as `canonical`, `ramped` and `target` arrays.
+- **Steady-state window:** [first request + warm-up, last request + 1 s − cool-down), default warm-up 20 min and cool-down 0. Utilization and empty-driving share use the car time and distance inside the window, rebuilt from `SupplyEvents`; completed, canceled, median and p90 wait and waits over 600 s use the requests whose `requested_at` is inside it. Percentiles use nearest rank. Over the full run the rebuilt utilization and empty share equal the run summary and the `SupplySummary` meters (`--verify`).
+- The window is for reporting only and is shown next to the full-run numbers, never instead of them.
 
 ## Decisions
 

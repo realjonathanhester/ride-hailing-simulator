@@ -27,3 +27,52 @@ python3 benchmarks/build_osrm_sets.py \
 with deterministic copies (`supply_id` + `_copyN`). Shifts are clipped to
 `[window_start − 15 min, window_end + 60 min]`. Counts and keep probabilities are
 in each folder's `build_stats.json`.
+
+## Ramped supply (opt-in)
+
+In every set above, most cars are online from the first minute (shifts are clipped to
+`window_start − 15 min`) and a long tail of cars idles after the last request, which dilutes
+utilization and, with a driver behavior that moves idle cars, empty-driving share. Each of the six sets
+therefore has two extra files beside its canonical `supply.csv`:
+
+- `supply_ramped.csv`: the same cars with demand-following shift edges.
+- `ramp_stats.json`: the parameters, the seed, the car-hours removed at each edge and the online-fleet
+  curve per minute (canonical, ramped and target), for the density study to reuse.
+
+The canonical `supply.csv` files are unchanged, so existing baselines stay valid; a run uses the
+ramped fleet only when it is given `-supply benchmarks/<set>/supply_ramped.csv`. Rebuild from the
+repo root (standard library only, deterministic; the seed is each set's build seed):
+
+```sh
+python3 benchmarks/ramp_supply.py --all benchmarks
+python3 benchmarks/ramp_supply.py --set benchmarks/peak_under_tune --mode demand_following --slack 2 \
+    --out /tmp/supply_slack2.csv --stats /tmp/slack2.json   # any set, any fleet, any mode
+```
+
+**Edge-only mode (the default, and what the committed files use).** Supply inside
+[first request, last request] is exactly the canonical supply. The fleet needed over time follows
+Little's law: `n(t)` is the number of requests whose busy interval covers `t`, where a request keeps a
+car busy for its straight-line trip time plus a 120 s pickup allowance plus the 45 s of dwells, and
+may need it 15 min before it is made. The target is `T(t) = min(peak, slack × level_scale × n(t) +
+edge_cars)`, with `level_scale` chosen so that the middle of the request window sits at today's peak
+(each set keeps its own supply-to-demand ratio).
+- *Start edge.* Cars online at the first request are still online then, but their starts are spread
+  over the 15 min before it, following the shape of `n(t)`, so the fleet grows gradually instead of
+  stepping up. A car never starts earlier than its canonical start.
+- *End edge.* After the last request, shift ends are pulled back while the fleet is above `T(t)`,
+  never before the last request and never leaving a shift shorter than 15 min.
+- Every row is kept, and the fleet never has more cars online than the canonical fleet at any time.
+
+**Demand-following mode (`--mode demand_following --slack S`).** Starts and ends may be trimmed
+anywhere while the fleet is above `T(t)`, so the fleet follows the demand curve inside the window too.
+`slack` above 1 keeps more cars than the curve needs. It is not used by the committed files; see the
+slack finding in the pull request that added it.
+
+**Steady-state measurement window (reporting only).**
+`python3 benchmarks/steady_state_metrics.py --requests <set>/requests.csv --run label=<run dir> ...`
+prints each run's metrics over the full run and over [first request + 20 min, last request], side by side. Utilization and
+empty share use car time and distance inside the window; completed, canceled and wait metrics use the
+requests made inside it. Nothing is fed back to the simulator. `--verify` checks that the rebuilt
+full-run numbers equal `run_summary.csv`.
+
+Tests: `python3 -m unittest discover -s benchmarks -p 'test_*.py'` (also run by `go test ./tests`).
