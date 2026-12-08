@@ -10,6 +10,7 @@ All tests are component tests, as required in [spec.md](spec.md#testing). Each t
 - [Reference test matcher](#reference-test-matcher)
 - [How expected values are derived](#how-expected-values-are-derived)
 - [Test cases](#test-cases)
+- [Ramped supply](#ramped-supply)
 
 ## Fixture layout
 
@@ -462,3 +463,19 @@ Cases in `tests/transfermatcher_test.go` and `experiments/transfermatcher/transf
 - **Assert:** a car whose plan already has a first-leg handoff dropoff rejects new ordinary greedy insertions, new transfer A/B candidacy, and different-onward insertions; the existing transfer leg's stops are unchanged. Ordinary greedy freeze likewise covers handoff dropoffs (not only onward pickups).
 
 Package unit tests also cover: delegated greedy (no second implementation), only A committed at transfer selection, per-(A,B) handoff points including each B location, compliant insertion when ETA-best violates the path cap, compliant onward insertion when min-end violates the remaining path budget, rematch path ratio, handoff-leg freeze (v1) for ordinary greedy and for new transfer/onward candidates on cars already holding a handoff dropoff or onward pickup, onward offline rematch, ownership retention of other riders' pickups under transfer/onward overlays (assigned and driver_arrived; no silent displace), `P_max=8` skip on transfer/onward only, and transfers_enabled=false plan equality on busy fixtures.
+
+## Ramped supply
+
+Tests for `benchmarks/ramp_supply.py` and `benchmarks/steady_state_metrics.py` (see [benchmark_spec.md](benchmark_spec.md#ramped-supply-opt-in)). The Python tests are `benchmarks/test_ramp_supply.py` (standard `unittest`, run by `go test ./tests` as `TestBenchmarkPythonToolTests`); the simulator test is `TestEdgeOnlyRampedSupplyKeepsRiderOutcomes` in `matchers/dispatch`.
+
+- **Determinism:** the same seed gives byte-identical CSV and JSON, a different seed differs, and shuffling the input rows changes nothing.
+- **Rows and columns:** every `supply_id` and every column other than `online_at` and `offline_at` is preserved; the row count is unchanged.
+- **Peak fleet size:** the peak inside the request window is preserved, the all-time peak is not exceeded, and at no minute are more cars online than in the canonical supply.
+- **Edge-only keeps the window:** every shift's time inside [first request, last request] equals its canonical time, so online counts at every sampled instant of the window are equal and `car_hours_removed.inside_request_window` is 0.
+- **Start ramp:** the count at the first request is unchanged, no starts earlier than canonical, no more than 15% of the cars start in any one minute, the fleet is smaller 10 min before the first request than 1 min before it, and fewer than 10% start exactly at the first request.
+- **Tail:** ends are pulled back but never before the last request and never below the minimum shift length.
+- **Stats:** removed car-hours add up to the car-hour difference; the fleet curves match the files at sampled minutes; the seed is recorded.
+- **Demand-following mode:** it only trims, respects the minimum shift, never exceeds the canonical peak, and more slack keeps more car-hours.
+- **Committed files:** each of the six sets' `supply_ramped.csv` and `ramp_stats.json` regenerate byte for byte from their recorded seed.
+- **Steady-state tool:** on a one-car hand-made run, the full-window numbers equal the run summary, a window counts car time and distance inside it and the request cohort, and the default window starts after the warm-up and ends at the last request.
+- **Rider outcomes (simulator):** on `peak_under_tune` with the dispatch matcher (immediate, repositioning off, straight-line), the ramped run's `trips.csv` is byte-identical to the canonical run's, utilization is higher, and `steady_state_metrics.py --verify` reproduces both runs' own utilization and empty share.
