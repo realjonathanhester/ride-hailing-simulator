@@ -286,7 +286,12 @@ Cases 57 to 64 are in `tests/matcher_reposition_test.go`, with the test matchers
 ### 64. `car_goes_offline_during_matcher_reposition`
 
 - **Fixtures:** `matcher_reposition_to_kezar.toml`, `one_car_at_kezar_stadium_offline_during_return.csv`, `single_trip.csv`
-- **Assert:** the last row is `offline` at T+954 with `odometer_meters = 8880` and no `reposition_arrived`; `idle_meters = 2940`. The matcher's supply view carries `offline_at = T+954`.
+- **Assert:** the last row is `offline` at T+954 with `odometer_meters = 8880` and no `reposition_arrived`; `idle_meters = 2940`. The matcher's supply view carries `offline_at = T+954`. The reposition ends cleanly: the car's last two rows are `reposition_started` then `offline`, the `offline` row is at the interpolated position (37.785006, -122.431025) with `state_after = offline` and no `planned_polyline`.
+
+### 65. `rejected_handoff_batch_rejects_its_repositions`
+
+- **Fixtures:** `handoffs_reject_batch_with_reposition.toml` (`reject_batch_and_reposition_matcher`: the invalid linked handoff of case 35 plus a reposition for the idle Ferry Building car to Coit Tower, in the same batch), `kezar_ferry_and_union_rematch.csv`, `single_trip.csv`
+- **Assert:** the trip cancels. On each of the 12 matcher calls from T+60 to T+170 (every 10 s), all three cars log `plan_rejected`, including `car_at_ferry_building`, whose only change was the reposition, with `state_after = idle`. At T+60 the rows are in `supply_id` order: ferry, kezar, union. The Ferry Building car never logs `reposition_started`, and its `idle_meters = 0`.
 
 ### Candidate pruning
 
