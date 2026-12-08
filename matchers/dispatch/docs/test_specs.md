@@ -179,7 +179,7 @@ When the idle car is assigned an open request at Coit Tower in the same call, it
 
 #### `reposition_limits`
 
-Each limit alone stops the move in the base case: `reposition_max_meters = 1000`, `reposition_max_seconds = 100`, `reposition_min_gap_requests = 3`, `reposition_hysteresis_dollars = 5`, `reposition_compliance = 0`, `reposition_min_idle_seconds = 60` (first sight), and `offline_at` 300 s away with a 300 s buffer. After a move, the car seen idle again 100 s later stays (cooldown 300 s), and moves 400 s later. With compliance 0.5, between 10 and 30 of 40 idle cars move, the same ones on every run.
+Each limit alone stops the move in the base case: `reposition_max_meters = 1000`, `reposition_max_seconds = 100`, `reposition_min_gap_requests = 3`, `reposition_hysteresis_dollars = 5`, `reposition_compliance = 0`, `reposition_min_idle_seconds = 60` (first sight). A car whose `offline_at` is 300 s away is still repositioned, and `reposition_offline_buffer_seconds` is rejected as an unknown setting. After a move, the car seen idle again 100 s later stays (cooldown 300 s), and moves 400 s later. With compliance 0.5, between 10 and 30 of 40 idle cars move, the same ones on every run.
 
 ### Repositioning leakage (`reposition_leakage_test.go`)
 

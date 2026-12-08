@@ -52,33 +52,31 @@ type Config struct {
 	// hash and dispatch_config.json, while reposition_enabled is false, so
 	// runs that switch repositioning off keep the bytes and hash of runs from
 	// before repositioning existed.
-	RepositionEnabled              bool    `toml:"reposition_enabled" json:"-"`
-	RepositionZoneMeters           int64   `toml:"reposition_zone_meters" json:"-"`
-	RepositionMaxMeters            int64   `toml:"reposition_max_meters" json:"-"`
-	RepositionMaxSeconds           int64   `toml:"reposition_max_seconds" json:"-"`
-	RepositionCooldownSeconds      int64   `toml:"reposition_cooldown_seconds" json:"-"`
-	RepositionHysteresisDollars    float64 `toml:"reposition_hysteresis_dollars" json:"-"`
-	RepositionMinGapRequests       float64 `toml:"reposition_min_gap_requests" json:"-"`
-	RepositionMinIdleSeconds       int64   `toml:"reposition_min_idle_seconds" json:"-"`
-	RepositionOfflineBufferSeconds int64   `toml:"reposition_offline_buffer_seconds" json:"-"`
-	RepositionCompliance           float64 `toml:"reposition_compliance" json:"-"`
-	RepositionWaitSavedSeconds     float64 `toml:"reposition_wait_saved_seconds" json:"-"`
+	RepositionEnabled           bool    `toml:"reposition_enabled" json:"-"`
+	RepositionZoneMeters        int64   `toml:"reposition_zone_meters" json:"-"`
+	RepositionMaxMeters         int64   `toml:"reposition_max_meters" json:"-"`
+	RepositionMaxSeconds        int64   `toml:"reposition_max_seconds" json:"-"`
+	RepositionCooldownSeconds   int64   `toml:"reposition_cooldown_seconds" json:"-"`
+	RepositionHysteresisDollars float64 `toml:"reposition_hysteresis_dollars" json:"-"`
+	RepositionMinGapRequests    float64 `toml:"reposition_min_gap_requests" json:"-"`
+	RepositionMinIdleSeconds    int64   `toml:"reposition_min_idle_seconds" json:"-"`
+	RepositionCompliance        float64 `toml:"reposition_compliance" json:"-"`
+	RepositionWaitSavedSeconds  float64 `toml:"reposition_wait_saved_seconds" json:"-"`
 }
 
 // repositionJSON is the reposition part of the canonical JSON, written only
 // when repositioning is on.
 type repositionJSON struct {
-	RepositionEnabled              bool    `json:"reposition_enabled"`
-	RepositionZoneMeters           int64   `json:"reposition_zone_meters"`
-	RepositionMaxMeters            int64   `json:"reposition_max_meters"`
-	RepositionMaxSeconds           int64   `json:"reposition_max_seconds"`
-	RepositionCooldownSeconds      int64   `json:"reposition_cooldown_seconds"`
-	RepositionHysteresisDollars    float64 `json:"reposition_hysteresis_dollars"`
-	RepositionMinGapRequests       float64 `json:"reposition_min_gap_requests"`
-	RepositionMinIdleSeconds       int64   `json:"reposition_min_idle_seconds"`
-	RepositionOfflineBufferSeconds int64   `json:"reposition_offline_buffer_seconds"`
-	RepositionCompliance           float64 `json:"reposition_compliance"`
-	RepositionWaitSavedSeconds     float64 `json:"reposition_wait_saved_seconds"`
+	RepositionEnabled           bool    `json:"reposition_enabled"`
+	RepositionZoneMeters        int64   `json:"reposition_zone_meters"`
+	RepositionMaxMeters         int64   `json:"reposition_max_meters"`
+	RepositionMaxSeconds        int64   `json:"reposition_max_seconds"`
+	RepositionCooldownSeconds   int64   `json:"reposition_cooldown_seconds"`
+	RepositionHysteresisDollars float64 `json:"reposition_hysteresis_dollars"`
+	RepositionMinGapRequests    float64 `json:"reposition_min_gap_requests"`
+	RepositionMinIdleSeconds    int64   `json:"reposition_min_idle_seconds"`
+	RepositionCompliance        float64 `json:"reposition_compliance"`
+	RepositionWaitSavedSeconds  float64 `json:"reposition_wait_saved_seconds"`
 }
 
 // configFields is Config without its methods, for plain JSON encoding.
@@ -93,7 +91,7 @@ func (c Config) MarshalJSON() ([]byte, error) {
 	}
 	extra, err := json.Marshal(repositionJSON{c.RepositionEnabled, c.RepositionZoneMeters, c.RepositionMaxMeters, c.RepositionMaxSeconds,
 		c.RepositionCooldownSeconds, c.RepositionHysteresisDollars, c.RepositionMinGapRequests, c.RepositionMinIdleSeconds,
-		c.RepositionOfflineBufferSeconds, c.RepositionCompliance, c.RepositionWaitSavedSeconds})
+		c.RepositionCompliance, c.RepositionWaitSavedSeconds})
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +159,6 @@ func DefaultConfig() Config {
 		RepositionHysteresisDollars:        0.50,
 		RepositionMinGapRequests:           1,
 		RepositionMinIdleSeconds:           0,
-		RepositionOfflineBufferSeconds:     300,
 		RepositionCompliance:               1.0,
 		RepositionWaitSavedSeconds:         600,
 	}
@@ -209,7 +206,7 @@ func parseConfig(data []byte) (Config, error) {
 		c.ForwardDispatchMaxRemainingSeconds < 0 || c.ForwardDispatchMaxExtraWaitSeconds < 0:
 		return Config{}, fmt.Errorf("dispatch config: time settings must not be negative")
 	case c.RepositionZoneMeters <= 0 || c.RepositionMaxMeters < 0 || c.RepositionMaxSeconds < 0 || c.RepositionCooldownSeconds < 0 ||
-		c.RepositionMinIdleSeconds < 0 || c.RepositionOfflineBufferSeconds < 0 || c.RepositionHysteresisDollars < 0 || c.RepositionWaitSavedSeconds < 0:
+		c.RepositionMinIdleSeconds < 0 || c.RepositionHysteresisDollars < 0 || c.RepositionWaitSavedSeconds < 0:
 		return Config{}, fmt.Errorf("dispatch config: reposition_zone_meters must be positive and the other reposition settings not negative")
 	case c.RepositionCompliance < 0 || c.RepositionCompliance > 1:
 		return Config{}, fmt.Errorf("dispatch config: reposition_compliance must be between 0 and 1")

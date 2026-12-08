@@ -333,7 +333,9 @@ move when value − cost > reposition_hysteresis_dollars
 
 The target is the centroid of the demand origins counted in `z`. The car goes to the zone with the largest `value − cost`; ties go to the larger gap, then the shorter distance. After each move the target gains a car and the source loses one, so later cars in the same call don't chase the same gap. The gap is a v1 proxy for expected wait saved, with `W` fixing its scale.
 
-**Which cars.** Only cars standing `idle`, with an empty plan and not changed in this call. A car this call assigns, moves a request to or takes a request from is never repositioned in the same call; the core's rejection of such a change is only a safety net. Repositioning cars are not re-targeted. A car also has to pass every limit: `reposition_min_idle_seconds` since first seen idle, `reposition_cooldown_seconds` since its last reposition from this matcher ended, compliance, `reposition_max_meters`, `reposition_max_seconds`, the shift-end buffer against the supply view's `offline_at`, and a target gap of at least `reposition_min_gap_requests`. No router call is made; the simulator routes the move.
+**Which cars.** Only cars standing `idle`, with an empty plan and not changed in this call. A car this call assigns, moves a request to or takes a request from is never repositioned in the same call; the core's rejection of such a change is only a safety net. Repositioning cars are not re-targeted. A car also has to pass every limit: `reposition_min_idle_seconds` since first seen idle, `reposition_cooldown_seconds` since its last reposition from this matcher ended, compliance, `reposition_max_meters`, `reposition_max_seconds`, and a target gap of at least `reposition_min_gap_requests`. No router call is made; the simulator routes the move.
+
+**No offline_at.** Dispatch does not use a car's `offline_at` for any decision, matching or repositioning: a real platform doesn't know when a driver will go offline. The supply view's `OfflineAt` (core, #47) is ignored. There is no shift-end buffer. The `going_offline` state is still excluded, because it is observable.
 
 ## Configuration
 
@@ -381,7 +383,6 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `reposition_hysteresis_dollars` | float | 0.50 | A move must beat staying by more than this, as reassignment does |
 | `reposition_min_gap_requests` | float | 1 | Only zones whose gap `D_z − S_z` is at least this are targets |
 | `reposition_min_idle_seconds` | int | 0 | Only cars seen standing idle at least this long move |
-| `reposition_offline_buffer_seconds` | int | 300 | Don't start a move whose estimated arrival is later than `offline_at` minus this |
 | `reposition_compliance` | float | 1.0 | Share of drivers who follow repositions, chosen deterministically: the first 8 bytes of SHA-256(`supply_id`) as a fraction of 2^64, below this value |
 | `reposition_wait_saved_seconds` | float | 600 | Rider wait one car saves in an undersupplied zone: the value scale of the zone-gap proxy. 600 is the tuned value locked on the three tune sets (the untuned proposal was 300) |
 
@@ -426,6 +427,11 @@ Still open:
 10. Init's `SimulationInfo` uses the planned horizon, not realized end, and a bounding box rather than a named region (the core has no region field; timezone and router dataset already sit on `Settings`). Is that sufficient?
 11. Should the lifecycle core PR add a test in `tests/` that a greedy run without `matching_config` stays byte-identical, including `run_metadata.csv` columns? It cannot live in `matchers/dispatch/`.
 12. An A/B of dispatch versus greedy on `austin_weekday_100` is out of scope for the test plan. Manual/internal follow-up after v1, and should it share the `rhs-sweep` work in question 9?
+13. **Known default-on tradeoffs of repositioning** (internal holdout results, default-on against repositioning off; see the PR):
+    - **More empty driving.** The deadhead ratio rose on all three hold sets: 0.23 → 0.29 (peak_under_hold), 0.13 → 0.28 (midday_balanced_hold), 0.11 → 0.24 (morning_over_hold).
+    - **One lost peak completion.** `ra_1384795` in peak_under_hold is canceled at the 300 s assignment timeout with repositioning on, while with repositioning off it was served at a 1,050 s wait. Completions were 998 against 999.
+    - **Many repositions interrupted.** On peak_under_hold, 261 of 506 repositions started (52%) were interrupted by an assignment (`plan_updated`) before arrival, against 29% on midday_balanced_hold and 17% on morning_over_hold.
+    - **Limits of the leakage tests.** The truncation and perturbation tests catch later request-file rows changing earlier decisions, but would miss subtle indirect leakage. For example, removing the `requested_at <= now` filter, or setting the zone grid's longitude scale from a bounding box over all requests, did not make them fail. The latest-`requested_at` check is self-reported by the code it checks.
 
 ## Decisions
 

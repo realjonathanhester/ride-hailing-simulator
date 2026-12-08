@@ -230,7 +230,7 @@ func TestRepositionLimits(t *testing.T) {
 		{"hysteresis", "reposition_hysteresis_dollars", "5.0", idleCar("car_at_union_square", unionSquare)},
 		{"nobody complies", "reposition_compliance", "0.0", idleCar("car_at_union_square", unionSquare)},
 		{"minimum idle time on first sight", "reposition_min_idle_seconds", "60", idleCar("car_at_union_square", unionSquare)},
-		{"shift end buffer", "reposition_offline_buffer_seconds", "300", func() model.SupplyView {
+		{"offline_at ignored", "", "", func() model.SupplyView {
 			car := idleCar("car_at_union_square", unionSquare)
 			car.OfflineAt = &soon
 			return car
@@ -239,10 +239,25 @@ func TestRepositionLimits(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in := coitDemandInput(T+600, 2, tc.car)
-			if got := repositionsIn(initMatcher(t, withSetting(repositionOn, tc.setting, tc.value), in).Match(in)); len(got) != 0 {
+			config := repositionOn
+			if tc.setting != "" {
+				config = withSetting(repositionOn, tc.setting, tc.value)
+			}
+			got := repositionsIn(initMatcher(t, config, in).Match(in))
+			if tc.name == "offline_at ignored" {
+				// A real platform doesn't know a driver's offline_at: the car moves anyway.
+				if len(got) != 1 {
+					t.Fatalf("want the car repositioned despite offline_at 300 s away, got %v", got)
+				}
+				return
+			}
+			if len(got) != 0 {
 				t.Fatalf("want no reposition, got %v", got)
 			}
 		})
+	}
+	if _, err := parseConfig([]byte("[dispatch]\nreposition_offline_buffer_seconds = 300\n")); err == nil {
+		t.Error("reposition_offline_buffer_seconds should be an unknown setting")
 	}
 	t.Run("cooldown after the reposition ends", func(t *testing.T) {
 		in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))

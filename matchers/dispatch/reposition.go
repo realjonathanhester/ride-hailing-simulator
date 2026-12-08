@@ -215,9 +215,6 @@ func (r *repositioner) reposition(cy *cycle) []model.PlanChange {
 			if travel > c.RepositionMaxSeconds {
 				continue
 			}
-			if s.OfflineAt != nil && now+travel > *s.OfflineAt-c.RepositionOfflineBufferSeconds {
-				continue
-			}
 			if driverCost < 0 {
 				driverCost = cy.matcher.supply.Context(s.Location, now).DriverCostPerHour
 			}
