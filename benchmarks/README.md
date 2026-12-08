@@ -105,6 +105,8 @@ utilization, empty share, kilometres per trip, trips per vehicle-hour and cars p
 over the full window and a steady-state window. The committed results are in `density_ladder_results.csv`
 (replicate 0, straight-line, 8 m/s); the generated level data and probe outputs are not committed.
 
+Since the reassignment-off change, every benchmark settings file (`density_study_settings.toml`, the baseline configs, `austin_weekday_100` and `austin_weekday_10k`) has `reassignment_enabled = false`. All density results committed before it (K\*, fits, supply-response curves, batching-window sweep) were measured with reassignment on and are labeled that way where the setting is recorded; they have not been rerun.
+
 ```
 python3 benchmarks/density_fleet_search.py --binary rhs --ladder LADDER_DIR --work WORK_DIR \
     --multiples 1 2 4 8 --initial-cars-per-request 0.3 --csv density_ladder_results.csv

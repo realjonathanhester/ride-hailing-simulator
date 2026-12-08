@@ -1,7 +1,7 @@
 # austin_weekday_10k: RideAustin weekday benchmark (see README.md)
 [simulation]
 pooling_enabled = false
-reassignment_enabled = true
+reassignment_enabled = false
 max_request_to_assignment_seconds = 300
 max_request_to_pickup_seconds = 1200
 pickup_dwell_seconds = 30

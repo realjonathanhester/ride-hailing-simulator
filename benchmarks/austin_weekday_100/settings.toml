@@ -1,7 +1,7 @@
 # austin_weekday_100: 100 requests over 30 minutes of the Austin evening peak (see README.md)
 [simulation]
 pooling_enabled = false
-reassignment_enabled = true
+reassignment_enabled = false
 max_request_to_assignment_seconds = 300
 max_request_to_pickup_seconds = 1200
 pickup_dwell_seconds = 30

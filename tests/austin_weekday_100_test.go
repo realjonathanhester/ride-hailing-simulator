@@ -44,6 +44,6 @@ func TestAustinWeekday100BenchmarkRuns(t *testing.T) {
 	assertEquals(t, summary["requests_completed"], "100")
 	assertEquals(t, summary["requests_canceled"], "0")
 	assertEquals(t, summary["requests_unserved"], "0")
-	assertEquals(t, summary["median_wait_seconds"], "416")
-	assertEquals(t, summary["p90_wait_seconds"], "781")
+	assertEquals(t, summary["median_wait_seconds"], "437")
+	assertEquals(t, summary["p90_wait_seconds"], "778")
 }
