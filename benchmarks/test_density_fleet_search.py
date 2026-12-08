@@ -213,6 +213,27 @@ class StoppedLevelTest(unittest.TestCase):
             self.assertEqual((row["status"], row["note"], row["k_star"], row["cars_per_request"]), ("stopped_for_runtime", "one run took 617 s", None, None))
 
 
+class RunCapStatusTest(unittest.TestCase):
+    def test_missing_k_star_because_runs_ran_out_is_not_supply_starved(self):
+        result = search.search_fleet_size(fake(1000), 10, 2000)
+        self.assertEqual(result["runs"], 8)
+        self.assertIsNone(result["k_star"])
+        self.assertFalse(result["supply_starved"])
+        self.assertTrue(result["run_cap_reached"])
+        self.assertEqual(result["status"], "run_cap_reached")
+
+    def test_missing_k_star_at_the_top_of_the_master_is_supply_starved(self):
+        result = search.search_fleet_size(fake(500), 100, 200)
+        self.assertIsNone(result["k_star"])
+        self.assertTrue(result["supply_starved"])
+        self.assertFalse(result["run_cap_reached"])
+        self.assertEqual(result["status"], "supply_starved")
+
+    def test_a_found_k_star_has_status_searched(self):
+        result = search.search_fleet_size(fake(60), 50, 400)
+        self.assertEqual(result["status"], "searched")
+
+
 class ResultRowTest(unittest.TestCase):
     def test_result_row_and_summary_csv(self):
         result = search.search_fleet_size(fake(60), 50, 400)
@@ -279,6 +300,25 @@ class DensityMetricsTest(unittest.TestCase):
         self.assertAlmostEqual(steady["kilometres_per_trip"], 0.16)        # 160 m inside the window, 1 trip dropped off inside
         self.assertAlmostEqual(steady["trips_per_vehicle_hour"], 225.0)
         self.assertAlmostEqual(steady["cars_per_1000_requests_per_hour"], 1 / 0.45)  # 2 requests in 16 s = 450 per hour
+
+    def test_steady_window_counts_trips_requested_before_it_but_dropped_off_inside_it(self):
+        import density_metrics
+        with open(self.dir / "trips.csv", "a", newline="") as f:
+            f.write("\n" if not open(self.dir / "trips.csv").read().endswith("\n") else "")
+            csv.writer(f, lineterminator="\n").writerow(["before_window", "completed", 6, 9, 22, 50])
+        with open(self.dir / "requests.csv", "a", newline="") as f:
+            csv.writer(f, lineterminator="\n").writerow(["before_window", 6])
+        m = density_metrics.level_metrics(self.dir, self.dir / "requests.csv", 0, 60, warm_up_seconds=10)
+        full, steady = m["full"], m["steady"]
+        # window (15, 31): "inside" (dropoff 30) and "before_window" (requested 6, dropoff 22) both count
+        self.assertEqual(steady["completed"], 2)               # dropoff-time flow, both trips
+        self.assertEqual(steady["requests"], 2)                # request-time cohort: "inside" and "gone"
+        self.assertAlmostEqual(steady["kilometres_per_trip"], 0.16 / 2)     # 160 m inside the window over 2 trips
+        self.assertAlmostEqual(steady["trips_per_vehicle_hour"], 450.0)
+        self.assertAlmostEqual(full["kilometres_per_trip"], 0.4 / 3)
+        # the shared window tool itself now counts the earlier-requested trip
+        import steady_state_metrics
+        self.assertEqual(steady_state_metrics.window_metrics(self.dir, 15, 31)["completed_by_dropoff"], 2)
 
 
 if __name__ == "__main__":

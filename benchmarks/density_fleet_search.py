@@ -70,6 +70,11 @@ def read_rows(path):
 
 # --- nested fleet scaler -----------------------------------------------------------------------
 
+def ramp_seed(level_dir):
+    """The level's recorded ramp seed (build seed plus replicate); 1 when the level does not record one."""
+    return int(json.loads((Path(level_dir) / "build_stats.json").read_text()).get("ramp_seed", 1))
+
+
 def fleet_order(level_dir):
     _, rows = read_rows(Path(level_dir) / "fleet_order.csv")
     return [r["supply_id"] for r in sorted(rows, key=lambda r: int(r["fleet_rank"]))]
@@ -94,7 +99,7 @@ def first_k_fleet(level_dir, k, out_dir, *, ramp=True):
         writer.writeheader()
         writer.writerows(kept)
     if ramp:
-        seed = int(json.loads((level_dir / "build_stats.json").read_text()).get("ramp_seed", 1))
+        seed = ramp_seed(level_dir)
         ramp_supply(level_dir / "requests.csv", supply_csv, ramped_csv, seed=seed, stats_path=out_dir / "ramp_stats.json")
     return supply_csv, ramped_csv
 
@@ -188,12 +193,15 @@ def search_fleet_size(evaluate, start_k, master_size, *, bracket_factor=BRACKET_
     k_star = next((k for k, v in zip(ks, fit) if v <= 0), None)
     feasible_ks = [k for k in ks if probes[k][1] <= 0]
     infeasible_ks = [k for k in ks if probes[k][1] > 0]
+    run_cap_reached = k_star is None and not starved
     return {
+        "status": "supply_starved" if starved else ("run_cap_reached" if run_cap_reached else "searched"),
         "k_star": k_star,
         "lower_infeasible": lo, "upper_feasible": hi,
         "runs": len(order),
         "converged": bool(lo is not None and hi is not None and hi - lo <= tolerance(hi)) or (lo is None and min(probes) == 1 and k_star == 1),
-        "supply_starved": starved or k_star is None,
+        "supply_starved": starved,
+        "run_cap_reached": run_cap_reached,
         "non_monotone": is_non_monotone(feasible_ks, infeasible_ks),
         "binding_at_k_star": probes[k_star][2] if k_star is not None else None,
         "probes": [{"k": k, "slack": probes[k][1], "binding": probes[k][2], "feasible": probes[k][1] <= 0,
@@ -235,7 +243,7 @@ class BarEvaluator:
             float(summary["median_wait_seconds"]) if summary["median_wait_seconds"] else None,
             float(summary["p90_wait_seconds"]) if summary["p90_wait_seconds"] else None,
             {"completed": completed, "canceled": int(summary["requests_canceled"]),
-             "wall_seconds": round(wall, 2), "supply_ramped_sha256_file": sha256_file(ramped),
+             "wall_seconds": round(wall, 2), "ramp_seed": ramp_seed(self.level_dir), "supply_ramped_sha256_file": sha256_file(ramped),
              "output_dir": str(output)})
         with open(output / "run_metadata.csv", newline="") as f:
             meta = next(csv.DictReader(f))
@@ -255,6 +263,7 @@ def search_level(binary, ladder_dir, work_dir, multiple, replicate, start_k, *, 
     level_dir = Path(ladder_dir) / level_name(multiple, replicate)
     work = Path(work_dir) / level_name(multiple, replicate)
     work.mkdir(parents=True, exist_ok=True)
+    (work / "probes.jsonl").unlink(missing_ok=True)  # a rerun of the level starts a fresh probe log
     stats = json.loads((level_dir / "build_stats.json").read_text())
     master = len(read_rows(level_dir / "fleet_order.csv")[1])
     evaluator = BarEvaluator(binary, level_dir, work, work / "probes.jsonl", keep_outputs=keep_outputs)
@@ -278,7 +287,7 @@ def search_level(binary, ladder_dir, work_dir, multiple, replicate, start_k, *, 
 
 RESULT_COLUMNS = [
     "multiple", "replicate", "status", "requests", "requests_per_hour", "master_cars", "k_star", "cars_per_request",
-    "shifts_per_1000_requests_per_hour", "runs", "wall_seconds", "converged", "supply_starved", "non_monotone",
+    "shifts_per_1000_requests_per_hour", "runs", "wall_seconds", "converged", "supply_starved", "run_cap_reached", "non_monotone",
     "binding_at_k_star", "lower_infeasible", "upper_feasible", "completion", "median_wait", "p90_wait", "note"]
 METRIC_NAMES = ["utilization", "empty_share", "kilometres_per_trip", "trips_per_vehicle_hour", "cars_per_1000_requests_per_hour"]
 RESULT_COLUMNS += [f"{window}_{name}" for window in ("full", "steady") for name in METRIC_NAMES]
@@ -290,6 +299,7 @@ def result_row(result):
         k = None
     row = {name: result.get(name) for name in RESULT_COLUMNS if name in result}
     row["status"] = result.get("status", "searched")
+    row.setdefault("run_cap_reached", False)
     row["cars_per_request"] = round(k / n, 4) if k else None
     row["shifts_per_1000_requests_per_hour"] = round(k / (result["requests_per_hour"] / 1000), 1) if k else None
     star = next((p for p in result["probes"] if p["k"] == k), None)
@@ -319,7 +329,7 @@ def mark_stopped(work_dir, ladder_dir, multiple, replicate, reason, wall_seconds
     result = {"multiple": multiple, "replicate": replicate, "status": "stopped_for_runtime", "note": reason,
               "requests": stats["requests"], "requests_per_hour": stats["requests_per_hour"],
               "master_cars": len(read_rows(level_dir / "fleet_order.csv")[1]), "k_star": None, "runs": len(probes),
-              "wall_seconds": wall_seconds, "converged": False, "supply_starved": False, "non_monotone": False, "probes": probes}
+              "wall_seconds": wall_seconds, "converged": False, "supply_starved": False, "run_cap_reached": False, "non_monotone": False, "probes": probes}
     (work / "search.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

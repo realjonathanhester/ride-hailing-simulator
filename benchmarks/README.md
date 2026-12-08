@@ -110,5 +110,10 @@ python3 benchmarks/density_fleet_search.py --binary rhs --ladder LADDER_DIR --wo
     --multiples 1 2 4 8 --initial-cars-per-request 0.3 --csv density_ladder_results.csv
 ```
 
+Each level starts from the previous level's fleet per request, so the levels are searched in the order given. Levels below
+1x are denser-to-sparser in the opposite direction, so they need their own chain, run from the 1x result, for example
+`--multiples 0.5 0.25 0.125 --initial-cars-per-request 0.318`. The probe log `probes.jsonl` of a level is cleared when that
+level's search starts, so a rerun does not duplicate probes.
+
 Details: [docs/benchmark_spec.md](../docs/benchmark_spec.md#density-ladder-fleet-search).
 
