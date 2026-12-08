@@ -427,10 +427,10 @@ Still open:
 10. Init's `SimulationInfo` uses the planned horizon, not realized end, and a bounding box rather than a named region (the core has no region field; timezone and router dataset already sit on `Settings`). Is that sufficient?
 11. Should the lifecycle core PR add a test in `tests/` that a greedy run without `matching_config` stays byte-identical, including `run_metadata.csv` columns? It cannot live in `matchers/dispatch/`.
 12. An A/B of dispatch versus greedy on `austin_weekday_100` is out of scope for the test plan. Manual/internal follow-up after v1, and should it share the `rhs-sweep` work in question 9?
-13. **Known default-on tradeoffs of repositioning** (internal holdout results, default-on against repositioning off; see the PR):
-    - **More empty driving.** The deadhead ratio rose on all three hold sets: 0.23 → 0.29 (peak_under_hold), 0.13 → 0.28 (midday_balanced_hold), 0.11 → 0.24 (morning_over_hold).
-    - **One lost peak completion.** `ra_1384795` in peak_under_hold is canceled at the 300 s assignment timeout with repositioning on, while with repositioning off it was served at a 1,050 s wait. Completions were 998 against 999.
-    - **Many repositions interrupted.** On peak_under_hold, 261 of 506 repositions started (52%) were interrupted by an assignment (`plan_updated`) before arrival, against 29% on midday_balanced_hold and 17% on morning_over_hold.
+13. **Known default-on tradeoffs of repositioning** (internal holdout results, the current default-on against repositioning off; see the PR):
+    - **More empty driving.** The deadhead ratio rose on all three hold sets: 0.23 → 0.29 (peak_under_hold), 0.13 → 0.30 (midday_balanced_hold), 0.11 → 0.25 (morning_over_hold).
+    - **Lost completions.** `ra_1384795` in peak_under_hold is canceled at the 300 s assignment timeout with repositioning on, while with repositioning off it was served at a 1,050 s wait. `ra_757144` in morning_over_hold is likewise canceled at the 300 s assignment timeout with repositioning on, while with repositioning off it was served at a 1,152 s wait. Completions were 998 against 999 on both sets, and 999 against 999 on midday_balanced_hold.
+    - **Many repositions interrupted.** On peak_under_hold, 267 of 506 repositions started (53%) did not arrive: 256 were interrupted by an assignment (`plan_updated`) and 11 ended when the car went offline. The same share was 35% on midday_balanced_hold (369 of 1,053: 303 by assignment, 66 offline) and 21% on morning_over_hold (133 of 643: 105 by assignment, 28 offline).
     - **Limits of the leakage tests.** The truncation and perturbation tests catch later request-file rows changing earlier decisions, but would miss subtle indirect leakage. For example, removing the `requested_at <= now` filter, or setting the zone grid's longitude scale from a bounding box over all requests, did not make them fail. The latest-`requested_at` check is self-reported by the code it checks.
 
 ## Decisions
