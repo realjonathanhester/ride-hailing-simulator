@@ -6,11 +6,14 @@ A cell is one (multiple, replicate) pair. Replicate 0 already exists, so this ru
 
   * Cells run strictly one after another, cheapest level first, so the 4x and 8x cells never overlap
     with each other or with anything else this script starts.
-  * Each replicate starts from the replicate-0 K* per request of its level, times its own request count.
-    At 1x that is K = 318, so the first probe of every 1x replicate is also the noise calibration
-    (the spread of median, p90 and completion at one fixed fleet, see density_aggregate.py).
+  * Each replicate starts from the replicate-0 K* per request of its level, times its own request count. With
+    --first-replicate 0 and --replicates-per-level 3 the same plan runs a fresh ladder (the synthetic city), using the
+    reference folder only for the start fleets and the expected times. At 1x on Austin that is K = 318, so the first
+    probe of every 1x replicate is also the noise calibration (the spread of median, p90 and completion at one fixed
+    fleet, see density_aggregate.py).
   * Before each cell the guard projects the total: elapsed time, plus the replicate-0 wall time of every
-    cell not yet run, scaled by the observed ratio of actual to expected time so far (never below 1).
+    cell not yet run, scaled by the observed ratio of actual to expected time so far (never below 1, and used only
+    after 60 s of expected work are done).
     If the projection passes the budget, the script stops and lists what is done and what is left.
 
     python3 benchmarks/density_replicate_run.py --binary rhs --ladder LADDER --work WORK --reference REPLICATE0_WORK \\
@@ -28,15 +31,19 @@ import density_fleet_search as search
 REPLICATES_BY_MULTIPLE = {0.125: 8, 0.25: 4, 0.5: 3, 1.0: 3, 2.0: 3, 4.0: 3, 8.0: 3}
 
 
-def plan_cells(replicates_by_multiple=None):
-    """[(multiple, replicate)] for replicates 1 and up, cheapest level first, replicate order inside a level."""
+def plan_cells(replicates_by_multiple=None, first_replicate=1):
+    """[(multiple, replicate)] from first_replicate up to the level's count, cheapest level first, replicate order inside a level."""
     counts = replicates_by_multiple or REPLICATES_BY_MULTIPLE
-    return [(m, r) for m in sorted(counts) for r in range(1, counts[m])]
+    return [(m, r) for m in sorted(counts) for r in range(first_replicate, counts[m])]
+
+
+MINIMUM_EXPECTED_SECONDS = 60.0
 
 
 def projected_total(elapsed, expected_remaining, expected_done=0.0, actual_done=0.0):
-    """Elapsed seconds plus the expected remaining seconds, scaled by actual / expected so far (at least 1)."""
-    ratio = max(1.0, actual_done / expected_done) if expected_done > 0 else 1.0
+    """Elapsed seconds plus the expected remaining seconds, scaled by actual / expected so far (at least 1). The ratio is
+    used only once at least MINIMUM_EXPECTED_SECONDS of expected work are done, because a ratio from sub-second cells is noise."""
+    ratio = max(1.0, actual_done / expected_done) if expected_done >= MINIMUM_EXPECTED_SECONDS else 1.0
     return elapsed + expected_remaining * ratio
 
 
@@ -81,10 +88,22 @@ def main():
     p.add_argument("--reference", required=True, help="the replicate-0 work folder (search.json per level)")
     p.add_argument("--budget-seconds", type=float, default=7200)
     p.add_argument("--keep-outputs", action="store_true")
+    p.add_argument("--replicates-per-level", type=int, help="the same replicate count at every level (default: the design counts 8, 4, 3, ...)")
+    p.add_argument("--first-replicate", type=int, default=1, help="1 skips replicate 0 (already searched); 0 runs it too")
+    p.add_argument("--multiples", type=float, nargs="+", help="levels to run (default: all seven, 1/8x to 8x)")
+    p.add_argument("--start-cars-per-request", nargs="*", default=[], metavar="MULTIPLE=VALUE",
+                   help="start fleet per request for a level, instead of the reference level's K* per request")
+    p.add_argument("--expected-scale", type=float, default=1.0, help="multiply the expected seconds per cell (reference wall times)")
     a = p.parse_args()
     walls, per_request = reference_wall_seconds(a.reference)
-    cells = plan_cells()
-    expected = {c: walls[c[0]] for c in cells}
+    counts = dict(REPLICATES_BY_MULTIPLE)
+    if a.replicates_per_level:
+        counts = {m: a.replicates_per_level for m in counts}
+    if a.multiples:
+        counts = {m: n for m, n in counts.items() if m in set(a.multiples)}
+    cells = plan_cells(counts, a.first_replicate)
+    per_request.update({float(x.split("=")[0]): float(x.split("=")[1]) for x in a.start_cars_per_request})
+    expected = {c: walls[c[0]] * a.expected_scale for c in cells}
     print(f"{len(cells)} cells, expected {sum(expected.values()):.0f} s of search from the replicate-0 wall times", flush=True)
 
     def run_cell(multiple, replicate):

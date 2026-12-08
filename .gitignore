@@ -2,3 +2,4 @@ out/
 viewer.toml
 .osrm-data/
 benchmarks/seeds/
+__pycache__/

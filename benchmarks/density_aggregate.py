@@ -12,10 +12,14 @@ phase 2 search, replicates 1 and up from density_replicate_run.py) and writes:
   noise calibration     the spread of median, p90 and completion at one fixed fleet at 1x
   pooled-bar fleet      at low density, where one request is a big share of the completion bar (125
                         requests: 99.5% allows no cancel at all), every replicate is run at the same cars
-                        per request, the trips are pooled, and the bar is judged on the pooled trips
+                        per request (up to its own master; beyond that it stays at the master and is marked
+                        capped), the trips are pooled, and the bar is judged on the pooled trips. A bootstrap
+                        over replicates keeps the resamples that never pass: an upper end of ">X, censored"
+                        means more than 2.5% of resamples never pass inside the grid
 
-A replicate that never meets the bar within its supply master has no K* ("not reached"); it is listed and
-counted, and left out of the K* mean, min, max and fits. Nothing here claims significance.
+A replicate that never meets the bar within its supply master has no K*: its K* is censored (above the master). It is
+listed and counted, its master size in cars per request is reported as the bound, and it is left out of the K* mean, min
+and max (which then describe only the replicates that reached the bar, an easier subset). Nothing here claims significance.
 
     python3 benchmarks/density_aggregate.py --work /workspace/density/search /workspace/density/replicates \\
         --ladder /workspace/density/ladder_all /workspace/density/ladder_reps --out results/density_study
@@ -38,7 +42,7 @@ import steady_state_metrics as ssm
 
 METRIC_KEYS = search.METRIC_NAMES + search.EXTRA_METRIC_NAMES + ["mean_pickup_meters"]
 REPLICATE_COLUMNS = (
-    ["multiple", "replicate", "status", "requests", "requests_per_hour", "master_cars", "k_star", "cars_per_request",
+    ["multiple", "replicate", "status", "requests", "requests_per_hour", "master_cars", "master_cars_per_request", "k_star", "cars_per_request",
      "k_star_share_of_master", "runs", "wall_seconds", "binding_at_k_star", "completion", "median_wait", "p90_wait",
      "build_seed", "request_stream", "supply_stream", "ramp_seed", "requests_sha256", "master_supply_sha256",
      "fleet_order_sha256", "settings_sha256", "binary_sha256"]
@@ -46,8 +50,10 @@ REPLICATE_COLUMNS = (
 LEVEL_COLUMNS = (
     ["multiple", "requests_per_hour", "requests_per_square_kilometre_hour", "replicates", "replicates_reached",
      "geometric_mean_k_star", "min_k_star", "max_k_star", "geometric_mean_cars_per_request",
-     "min_cars_per_request", "max_cars_per_request", "pooled_completed_trips", "pooled_median_wait", "pooled_p90_wait",
-     "pooled_bar_cars_per_request", "pooled_bar_low", "pooled_bar_high"]
+     "min_cars_per_request", "max_cars_per_request", "replicates_censored", "censored_master_cars_per_request_min",
+     "censored_master_cars_per_request_max", "pooled_completed_trips", "pooled_median_wait", "pooled_p90_wait",
+     "pooled_bar_cars_per_request", "pooled_bar_low", "pooled_bar_high", "pooled_bar_high_censored", "pooled_bar_never_pass_share",
+     "pooled_bar_replicates", "pooled_bar_grid_top", "pooled_bar_completed_trips", "pooled_bar_completion", "pooled_bar_median_wait", "pooled_bar_p90_wait"]
     + [f"mean_full_{name}" for name in METRIC_KEYS] + [f"mean_steady_{name}" for name in METRIC_KEYS])
 
 
@@ -107,7 +113,7 @@ def replicate_row(r, ladders):
     log = probe_log(r, k) if k else next(iter(probe_log_all(r)), {})
     row = {"multiple": r["multiple"], "replicate": r["replicate"], "status": r.get("status", "searched"),
            "requests": r["requests"], "requests_per_hour": r["requests_per_hour"], "master_cars": r["master_cars"],
-           "k_star": k, "cars_per_request": round_or_none(k / r["requests"]) if k else None,
+           "master_cars_per_request": round(r["master_cars"] / r["requests"], 4), "k_star": k, "cars_per_request": round_or_none(k / r["requests"]) if k else None,
            "k_star_share_of_master": round_or_none(k / r["master_cars"]) if k else None,
            "runs": r["runs"], "wall_seconds": r["wall_seconds"], "binding_at_k_star": r.get("binding_at_k_star"),
            "build_seed": stats["seed"], "request_stream": f"{stats['seed']}:{r['replicate']}:requests",
@@ -139,8 +145,12 @@ def level_rows(results, rows, pooled_bar=None, square_kilometres=None):
     for multiple in sorted({r["multiple"] for r in rows if r.get("status") != "stopped_for_runtime"}):
         at = [r for r in rows if r["multiple"] == multiple]
         reached = [r for r in at if r["k_star"]]
+        censored = [r for r in at if not r["k_star"]]
         row = {"multiple": multiple, "requests_per_hour": at[0]["requests_per_hour"], "replicates": len(at),
-               "replicates_reached": len(reached)}
+               "replicates_reached": len(reached), "replicates_censored": len(censored)}
+        if censored:
+            ratios = [r["master_cars_per_request"] for r in censored]
+            row.update({"censored_master_cars_per_request_min": min(ratios), "censored_master_cars_per_request_max": max(ratios)})
         if square_kilometres:
             row["requests_per_square_kilometre_hour"] = round(at[0]["requests_per_hour"] / square_kilometres, 4)
         if reached:
@@ -164,8 +174,12 @@ def level_rows(results, rows, pooled_bar=None, square_kilometres=None):
                     values = [r[f"{window}_{name}"] for r in reached if r[f"{window}_{name}"] is not None]
                     row[f"mean_{window}_{name}"] = round(statistics.fmean(values), 6) if values else None
         if multiple in pooled_bar:
-            row.update({"pooled_bar_cars_per_request": pooled_bar[multiple]["cars_per_request"],
-                        "pooled_bar_low": pooled_bar[multiple]["low"], "pooled_bar_high": pooled_bar[multiple]["high"]})
+            pb = pooled_bar[multiple]
+            row.update({"pooled_bar_cars_per_request": pb["cars_per_request"], "pooled_bar_low": pb["low"],
+                        "pooled_bar_high": pb["high"], "pooled_bar_high_censored": pb["high_censored"],
+                        "pooled_bar_never_pass_share": pb["never_pass_share"], "pooled_bar_replicates": len(pb["replicates"]),
+                        "pooled_bar_grid_top": pb.get("grid_top"),
+                        **{f"pooled_bar_{k}": v for k, v in (pb.get("at_answer") or {}).items() if k != "capped_replicates"}})
         out.append(row)
     return out
 
@@ -221,25 +235,33 @@ def pooled_k_star(grid, replicate_ids):
     return answer
 
 
+def pooled_at(grid, replicate_ids, c):
+    """Pooled completion, median and p90 over the replicates at grid point c, with the trips pooled and the replicates
+    that were held at their master (capped) listed."""
+    cells = [grid[c][r] for r in replicate_ids]
+    o = pooled_outcome(cells)
+    return {"completed_trips": sum(len(x["waits"]) for x in cells), "completion": round(o.completion, 4),
+            "median_wait": o.median_wait, "p90_wait": o.p90_wait, "capped_replicates": [r for r in replicate_ids if grid[c][r].get("capped")]}
+
+
 def bootstrap_pooled(grid, replicate_ids, draws=1000, seed=20161001):
-    """The pooled-bar fleet over resamples of the replicates (with replacement). Returns (low, high) 2.5 and 97.5
-    percentiles of the answers that exist, and how many resamples had none."""
+    """The pooled-bar fleet over resamples of the replicates (with replacement). A resample that never passes inside the
+    grid counts as above the grid (infinity), so it stays in the percentiles. Returns (low, high, never_pass_share): the
+    2.5 and 97.5 percentiles, with high None when it lies in the never-pass part (censored above the grid top)."""
     rng = random.Random(seed)
-    answers, missing = [], 0
+    answers = []
     for _ in range(draws):
         pick = [rng.choice(replicate_ids) for _ in replicate_ids]
         a = pooled_k_star({c: {i: grid[c][r] for i, r in enumerate(pick)} for c in grid}, list(range(len(pick))))
-        if a is None:
-            missing += 1
-        else:
-            answers.append(a)
-    if not answers:
-        return None, None, missing
+        answers.append(math.inf if a is None else a)
     answers.sort()
-    return answers[int(0.025 * (len(answers) - 1))], answers[int(round(0.975 * (len(answers) - 1)))], missing
+    low = answers[int(0.025 * (len(answers) - 1))]
+    high = answers[int(round(0.975 * (len(answers) - 1)))]
+    never = sum(1 for a in answers if a == math.inf) / len(answers)
+    return (None if low == math.inf else low), (None if high == math.inf else high), never
 
 
-def grid_values(low=0.15, high=1.3, factor=1.08):
+def grid_values(low=0.15, high=1.6, factor=1.08):
     values, c = [], low
     while c <= high:
         values.append(round(c, 4))
@@ -248,8 +270,9 @@ def grid_values(low=0.15, high=1.3, factor=1.08):
 
 
 def run_pooled_grid(binary, ladders, work, multiple, replicate_ids, values):
-    """Run each replicate at each cars-per-request value (K = round(c x requests), at most the master); returns
-    {c: {replicate: cell}} for the values every replicate can supply. Outputs are deleted after the waits are read."""
+    """Run each replicate at each cars-per-request value (K = round(c x requests)), at most its own master; a replicate
+    whose K would pass its master stays at the master and its cell is marked capped. The grid ends at the first value
+    where every replicate is capped. Returns {c: {replicate: cell}}; outputs are deleted after the waits are read."""
     evaluators, masters = {}, {}
     for r in replicate_ids:
         level = find_level(ladders, search.level_name(multiple, r))
@@ -260,21 +283,21 @@ def run_pooled_grid(binary, ladders, work, multiple, replicate_ids, values):
     grid = {}
     seen = {}  # replicate -> {K: cell}, so two grid points with the same K share one run
     for c in values:
-        ks = {r: max(1, round(c * evaluators[r].request_count)) for r in replicate_ids}
-        if any(ks[r] > masters[r] for r in replicate_ids):
-            break
+        wanted = {r: max(1, round(c * evaluators[r].request_count)) for r in replicate_ids}
+        ks = {r: min(wanted[r], masters[r]) for r in replicate_ids}
         grid[c] = {}
         for r in replicate_ids:
             if ks[r] in seen.get(r, {}):
-                grid[c][r] = seen[r][ks[r]]
-        for r in replicate_ids:
-            if r in grid[c]:
+                grid[c][r] = {**seen[r][ks[r]], "capped": wanted[r] > masters[r]}
                 continue
             outcome = evaluators[r](ks[r])
             output = Path(outcome.extra["output_dir"])
-            grid[c][r] = {"requests": evaluators[r].request_count, "completed": outcome.extra["completed"],
-                          "waits": completed_waits(output / "trips.csv"), "k": ks[r]}
-            seen.setdefault(r, {})[ks[r]] = grid[c][r]
+            cell = {"requests": evaluators[r].request_count, "completed": outcome.extra["completed"],
+                    "waits": completed_waits(output / "trips.csv"), "k": ks[r]}
+            seen.setdefault(r, {})[ks[r]] = cell
+            grid[c][r] = {**cell, "capped": wanted[r] > masters[r]}
+        if all(wanted[r] > masters[r] for r in replicate_ids):
+            break
     for folder in Path(work).glob("pooled_multiple_*/k_*"):
         shutil.rmtree(folder, ignore_errors=True)
     return grid
@@ -300,16 +323,27 @@ def write_csv(path, columns, rows):
 
 
 def markdown_table(level_summary):
-    lines = ["| Multiple | Requests/h | Reached | K* geometric mean (min–max) | Cars per request (min–max) | Pooled p90 (s) | Pooled-bar cars per request (range) | Mean utilization | Mean cars per 1,000 requests/h |",
-             "|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| Multiple | Requests/h | Reached | Censored (K* above master) | K* geometric mean, reached only (min–max) | Cars per request, reached only (min–max) | Pooled p90 (s) | Pooled-bar cars per request (2.5–97.5%) | Mean utilization | Mean cars per 1,000 requests/h |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for r in level_summary:
         reached = f"{r['replicates_reached']} of {r['replicates']}"
+        if r.get("replicates_censored"):
+            lo, hi = r["censored_master_cars_per_request_min"], r["censored_master_cars_per_request_max"]
+            censored = f"K* above master (>{lo:.2f}–{hi:.2f} cars/request) in {r['replicates_censored']} of {r['replicates']}"
+        else:
+            censored = "none"
         k = f"{r['geometric_mean_k_star']:g} ({r['min_k_star']}–{r['max_k_star']})" if r.get("geometric_mean_k_star") else "n/a"
         c = f"{r['geometric_mean_cars_per_request']:.3f} ({r['min_cars_per_request']:.3f}–{r['max_cars_per_request']:.3f})" if r.get("geometric_mean_cars_per_request") else "n/a"
-        pooled = (f"{r['pooled_bar_cars_per_request']:.3f} ({r['pooled_bar_low']:.3f}–{r['pooled_bar_high']:.3f})"
-                  if r.get("pooled_bar_cars_per_request") and r.get("pooled_bar_low") is not None else "n/a")
+        if r.get("pooled_bar_cars_per_request"):
+            high = f"{r['pooled_bar_high']:.3f}" if r.get("pooled_bar_high") is not None and not r.get("pooled_bar_high_censored") else (
+                f">{r['pooled_bar_grid_top']:.3f}, censored" if r.get("pooled_bar_grid_top") else ">grid top, censored")
+            low = f"{r['pooled_bar_low']:.3f}" if r.get("pooled_bar_low") is not None else "n/a"
+            pooled = f"{r['pooled_bar_cars_per_request']:.3f} ({low}–{high})"
+            p90 = f"{r['pooled_bar_p90_wait']} (all {r['pooled_bar_replicates']} replicates, at the pooled-bar fleet)"
+        else:
+            pooled, p90 = "n/a", r.get("pooled_p90_wait", "n/a")
         u, cars = r.get("mean_full_utilization"), r.get("mean_full_cars_per_1000_requests_per_hour")
-        lines.append(f"| {r['multiple']:g}× | {r['requests_per_hour']:g} | {reached} | {k} | {c} | {r.get('pooled_p90_wait', 'n/a')} | {pooled} | "
+        lines.append(f"| {r['multiple']:g}× | {r['requests_per_hour']:g} | {reached} | {censored} | {k} | {c} | {p90} | {pooled} | "
                      f"{'n/a' if u is None else f'{u:.3f}'} | {'n/a' if cars is None else f'{cars:.0f}'} |")
     return "\n".join(lines) + "\n"
 
@@ -341,9 +375,10 @@ def main():
         grid = load_grid(path)
         ids = sorted(next(iter(grid.values())))
         star = pooled_k_star(grid, ids)
-        low, high, missing = bootstrap_pooled(grid, ids)
-        pooled[multiple] = {"cars_per_request": star, "low": low, "high": high, "bootstrap_resamples_without_answer": missing,
-                            "replicates": ids, "grid_top": max(grid)}
+        low, high, never = bootstrap_pooled(grid, ids)
+        pooled[multiple] = {"cars_per_request": star, "low": low, "high": high, "high_censored": high is None,
+                            "never_pass_share": never, "replicates": ids, "grid_top": max(grid),
+                            "at_answer": pooled_at(grid, ids, star) if star is not None else None}
     rows = [replicate_row(r, a.ladder) for r in results]
     levels = level_rows(results, rows, pooled, square_kilometres=json.loads(
         (find_level(a.ladder, search.level_name(results[0]["multiple"], results[0]["replicate"])) / "build_stats.json").read_text())["area_square_kilometres"])
