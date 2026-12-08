@@ -100,14 +100,14 @@ class RateColumnTests(unittest.TestCase):
                  {"requested_at": "30", "status": "canceled", "wait_seconds": ""},
                  {"requested_at": "40", "status": "completed", "wait_seconds": "200"},
                  {"requested_at": "500", "status": "canceled", "wait_seconds": ""}]
-        row = sr.window_row(trips, None, 0, 100)
+        row = sr.window_row(trips, 0, 100)
         self.assertEqual((row["requests"], row["completed"], row["canceled"]), (4, 3, 1))
         self.assertAlmostEqual(row["completion_percent"], 75.0)
         self.assertAlmostEqual(row["cancellation_percent"], 25.0)
         self.assertEqual((row["median_wait"], row["p90_wait"]), (200, 300))
 
     def test_empty_window_has_no_rate(self):
-        self.assertIsNone(sr.window_row([], None, 0, 10)["completion_percent"])
+        self.assertIsNone(sr.window_row([], 0, 10)["completion_percent"])
 
 
 class PlotTests(unittest.TestCase):

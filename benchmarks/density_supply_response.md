@@ -41,8 +41,9 @@ Full window and steady-state window (steady: [first request + 20 minutes, last r
 - median and p90 wait of the completed trips requested in the window (nearest rank);
 - time utilization, empty share of distance, kilometres per trip, trips per vehicle-hour.
 
-`steady_completion_by_dropoff_percent` is an extra column: completed trips with dropoff in the steady window over the
-requests made in it (the flow used by the density metrics).
+`steady_dropoffs_percent_of_requests_made` is an extra column: trips dropped off inside the steady window over the requests
+made inside it (the flow used by the density metrics). It is not a completion rate: a dropoff in the window can belong to a
+request made before the window, so the number can pass 100%. It was called `steady_completion_by_dropoff_percent` before.
 
 ## Outputs
 
