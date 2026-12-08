@@ -50,14 +50,22 @@ func repositionsIn(changes []model.PlanChange) map[string]model.Location {
 	return out
 }
 
-func TestRepositioningIsOnByDefaultAndExplicitOffKeepsTheOldConfigHash(t *testing.T) {
+// Repositioning is off by default and opt-in. The default config writes no
+// reposition outputs and keeps the pre-repositioning config hash, and an
+// explicit reposition_enabled = true still sends the idle car.
+func TestRepositioningIsOffByDefaultAndExplicitOnOptsIn(t *testing.T) {
 	in := coitDemandInput(T+600, 2, idleCar("car_at_union_square", unionSquare))
 	defaults := DefaultConfig()
-	if !defaults.RepositionEnabled || defaults.RepositionWaitSavedSeconds != 600 {
-		t.Fatalf("default reposition settings: enabled %v, wait saved %v; want on, 600", defaults.RepositionEnabled, defaults.RepositionWaitSavedSeconds)
+	if defaults.RepositionEnabled || defaults.RepositionWaitSavedSeconds != 600 {
+		t.Fatalf("default reposition settings: enabled %v, wait saved %v; want off, 600", defaults.RepositionEnabled, defaults.RepositionWaitSavedSeconds)
 	}
-	if got := repositionsIn(initMatcher(t, nil, in).Match(in)); len(got) != 1 {
-		t.Fatalf("default config: want the idle car repositioned, got %v", got)
+	if got := repositionsIn(initMatcher(t, nil, in).Match(in)); len(got) != 0 {
+		t.Fatalf("default config: want no reposition, got %v", got)
+	}
+	// Explicit opt-in: the strategy still runs with its tuned defaults.
+	optIn := []byte("[dispatch]\nreposition_enabled = true\n")
+	if got := repositionsIn(initMatcher(t, optIn, in).Match(in)); len(got) != 1 {
+		t.Fatalf("explicit reposition_enabled = true: want the idle car repositioned, got %v", got)
 	}
 	summaryOf := func(config []byte) model.MatcherSummary {
 		t.Helper()
@@ -82,7 +90,7 @@ func TestRepositioningIsOnByDefaultAndExplicitOffKeepsTheOldConfigHash(t *testin
 			}
 		}
 	}
-	on := summaryOf(nil)
+	on := summaryOf(optIn)
 	check(on)
 	if !strings.Contains(strings.ReplaceAll(configFile, " ", ""), `"reposition_wait_saved_seconds":600`) {
 		t.Errorf("%s with repositioning on should record the reposition settings:\n%s", ConfigFile, configFile)

@@ -22,7 +22,7 @@ matchers/dispatch/
 ├── routing_test.go         # call-cost stopping, bound_only, cache hits
 ├── reassignment_test.go    # soft move, lock, no-improvement costs nothing
 ├── properties_test.go      # generated MatchInputs: exact vs exhaustive, monotone cost, deterministic, vs greedy
-├── reposition_test.go      # repositioning through Match: on by default and hash when off, gap, inbound supply, limits, no reposition for changed cars
+├── reposition_test.go      # repositioning through Match: off by default, opt-in and hash when off, gap, inbound supply, limits, no reposition for changed cars
 ├── reposition_leakage_test.go # repositioning leakage: truncation, perturbation, latest requested_at (simulation level, the stated exception)
 ├── smoke_test.go           # the one simulation-level test
 └── testdata/
@@ -161,9 +161,9 @@ Two fresh matchers, each `Init`+`Match` on equal inputs, return equal `[]PlanCha
 
 Demand at Coit Tower comes from requests already assigned to a busy car at Kezar Stadium that frees up long after `supply_soon_seconds`, requested 60 s before `now`, so they count only as trailing arrivals and no router is needed. The base config is `reposition_enabled = true` with every other default.
 
-#### `repositioning_is_on_by_default_and_explicit_off_keeps_the_old_config_hash`
+#### `repositioning_is_off_by_default_and_explicit_on_opts_in`
 
-With no config, the defaults have `reposition_enabled = true` and `reposition_wait_saved_seconds = 600`, and `Match` sends the idle car. `dispatch_config.json` records the reposition settings and `reposition_decisions.csv` is written. A config that sets `reposition_enabled = false` (even with another reposition setting) leaves no reposition field in `dispatch_config.json`, writes no `reposition_decisions.csv`, and has the `ConfigSHA256` of the config as it was before repositioning existed, so off runs reproduce the earlier outputs byte for byte.
+With no config, the defaults have `reposition_enabled = false` and `reposition_wait_saved_seconds = 600` (the tuned value, used when repositioning is switched on), and `Match` sends no reposition. An explicit `reposition_enabled = true` sends the idle car, so the strategy stays covered. With repositioning on, `dispatch_config.json` records the reposition settings and `reposition_decisions.csv` is written. A config that sets `reposition_enabled = false` (even with another reposition setting) leaves no reposition field in `dispatch_config.json`, writes no `reposition_decisions.csv`, and has the `ConfigSHA256` of the config as it was before repositioning existed, so off runs reproduce the earlier outputs byte for byte.
 
 #### `idle_car_is_sent_to_undersupplied_zone`
 
@@ -183,7 +183,7 @@ Each limit alone stops the move in the base case: `reposition_max_meters = 1000`
 
 ### Repositioning leakage (`reposition_leakage_test.go`)
 
-These are the plan's leakage tests, run through `runner.RunFiles` on `benchmarks/austin_weekday_100` on straight lines with `reposition_enabled = true` (the default). They are the one stated exception to the single smoke test: leakage can only be shown across whole runs. The cut `t` is the median `requested_at`.
+These are the plan's leakage tests, run through `runner.RunFiles` on `benchmarks/austin_weekday_100` on straight lines with `reposition_enabled = true` (explicit opt-in). They are the one stated exception to the single smoke test: leakage can only be shown across whole runs. The cut `t` is the median `requested_at`.
 
 #### `reposition_leakage_truncation`
 
