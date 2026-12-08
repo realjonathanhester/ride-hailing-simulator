@@ -205,5 +205,9 @@ requests/h) and for the fits, with a two-panel plot. Committed results: `benchma
 `reports/insights_data/density_ladder/` (one row per replicate and one per level, with provenance columns and the
 reassignment-on K* for comparison). See that folder's NOTES.md.
 
+`insights_density_osrm_spot_checks.py` does the same for the real-road spot-checks of `density_osrm_check.py`
+(`reports/insights_data/density_osrm_spot_checks/`), and `insights_density_ladder.py --name density_synthetic_city --old ...` writes the
+synthetic city's tables (`reports/insights_data/density_synthetic_city/`).
+
 `insights_supply_response.py` writes the supply-response curves of `density_supply_response.py` (rerun with reassignment off) as tidy CSVs under
 `reports/insights_data/supply_response/`, with provenance columns and the reassignment-on comparison.
