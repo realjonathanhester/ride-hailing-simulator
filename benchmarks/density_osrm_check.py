@@ -32,7 +32,7 @@ import density_metrics
 PROBE_ROUTE = "/route/v1/driving/-97.74,30.27;-97.70,30.30?overview=false"
 PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 ELAPSED = re.compile(r"elapsed (\d+)s")
-COLUMNS = ["multiple", "k_star", "status", "osrm_elapsed_seconds", "osrm_progress_percent", "meets_bar", "osrm_slack",
+COLUMNS = ["multiple", "k_star", "status", "osrm_elapsed_seconds", "osrm_progress_percent_when_stopped", "meets_bar", "osrm_slack",
            "osrm_binding", "osrm_completion", "osrm_median_wait", "osrm_p90_wait", "osrm_utilization", "osrm_empty_share",
            "osrm_kilometres_per_trip", "osrm_mean_pickup_meters", "straight_line_slack", "straight_line_binding",
            "straight_line_completion", "straight_line_median_wait", "straight_line_p90_wait", "straight_line_utilization",
@@ -56,7 +56,8 @@ def osrm_settings_text(base_settings_text, url, metadata_path, cache_path):
 
 
 def progress_of(text):
-    """(percent, elapsed seconds) from the last progress line of the simulator's stderr, or (None, None)."""
+    """(percent, elapsed seconds) from the last progress line of the simulator's stderr, or (None, None). For a finished run the
+    last line is the end-of-run summary, whose percent is fleet utilization, not progress, so callers keep it only for stopped runs."""
     last = text.replace("\r", "\n").strip().splitlines()[-1:] or [""]
     percent, elapsed = PERCENT.search(last[0]), ELAPSED.search(last[0])
     return (float(percent.group(1)) if percent else None, int(elapsed.group(1)) if elapsed else None)
@@ -122,7 +123,7 @@ def spot_check(binary, ladder, work, search_work, multiple, settings_path, limit
     run = run_guarded(command, folder / "progress.log", limit_seconds)
     straight = straight_line_numbers(reference)
     row = {"multiple": multiple, "k_star": k, "status": run["status"], "osrm_elapsed_seconds": run["wall_seconds"],
-           "osrm_progress_percent": run["percent"], **{f"straight_line_{key}": value for key, value in straight.items()}}
+           "osrm_progress_percent_when_stopped": None if run["status"] == "finished" else run["percent"], **{f"straight_line_{key}": value for key, value in straight.items()}}
     if run["status"] == "finished":
         with open(output / "run_summary.csv", newline="") as f:
             summary = next(csv.DictReader(f))

@@ -323,8 +323,8 @@ def write_csv(path, columns, rows):
 
 
 def markdown_table(level_summary):
-    lines = ["| Multiple | Requests/h | Reached | Censored (K* above master) | K* geometric mean, reached only (min–max) | Cars per request, reached only (min–max) | Pooled p90 (s) | Pooled-bar cars per request (2.5–97.5%) | Mean utilization | Mean cars per 1,000 requests/h |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| Multiple | Requests/h | Reached | Censored (K* above master) | K* geometric mean, reached only (min–max) | Cars per request, reached only (min–max) | Pooled p90 at the K* runs (s) | Pooled-bar p90 at the pooled-bar fleet (s) | Pooled-bar cars per request (2.5–97.5%) | Mean utilization | Mean cars per 1,000 requests/h |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in level_summary:
         reached = f"{r['replicates_reached']} of {r['replicates']}"
         if r.get("replicates_censored"):
@@ -339,11 +339,13 @@ def markdown_table(level_summary):
                 f">{r['pooled_bar_grid_top']:.3f}, censored" if r.get("pooled_bar_grid_top") else ">grid top, censored")
             low = f"{r['pooled_bar_low']:.3f}" if r.get("pooled_bar_low") is not None else "n/a"
             pooled = f"{r['pooled_bar_cars_per_request']:.3f} ({low}–{high})"
-            p90 = f"{r['pooled_bar_p90_wait']} (all {r['pooled_bar_replicates']} replicates, at the pooled-bar fleet)"
+            bar_p90 = f"{r['pooled_bar_p90_wait']} (all {r['pooled_bar_replicates']} replicates)"
         else:
-            pooled, p90 = "n/a", r.get("pooled_p90_wait", "n/a")
+            pooled, bar_p90 = "n/a", "n/a"
+        p90 = r.get("pooled_p90_wait")
+        p90 = "n/a" if p90 is None else p90
         u, cars = r.get("mean_full_utilization"), r.get("mean_full_cars_per_1000_requests_per_hour")
-        lines.append(f"| {r['multiple']:g}× | {r['requests_per_hour']:g} | {reached} | {censored} | {k} | {c} | {p90} | {pooled} | "
+        lines.append(f"| {r['multiple']:g}× | {r['requests_per_hour']:g} | {reached} | {censored} | {k} | {c} | {p90} | {bar_p90} | {pooled} | "
                      f"{'n/a' if u is None else f'{u:.3f}'} | {'n/a' if cars is None else f'{cars:.0f}'} |")
     return "\n".join(lines) + "\n"
 

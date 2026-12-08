@@ -22,13 +22,13 @@
 
 ## Reference run
 
-settings.toml: `greedy_nearest_eta`, `straight_line` at 8 m/s, assignment timeout 300 s, pickup timeout 1200 s, dwells 30/15 s, pooling off, reassignment off (`reassignment_enabled = false`, the benchmark default since this change), `timezone = "America/Chicago"` (display only; it changes the settings hash but not the results). Re-run on commit 7a58497 (about 76 s wall time):
+settings.toml: `greedy_nearest_eta`, `straight_line` at 8 m/s, assignment timeout 300 s, pickup timeout 1200 s, dwells 30/15 s, pooling off, reassignment off (`reassignment_enabled = false`, the benchmark default since this change), `timezone = "America/Chicago"` (display only; it changes the settings hash but not the results). Re-run on commit 7cc77d7 with reassignment off (about 22 s wall time):
 
 | requests_completed | requests_canceled | canceled_max_request_to_pickup | requests_unserved | median_wait_seconds | p90_wait_seconds | mean_detour_ratio | fleet_utilization |
 |---|---|---|---|---|---|---|---|
-| 9983 | 17 | 17 | 0 | 118 | 420 | 1.000000 | 0.385087 |
+| 9980 | 20 | 20 | 0 | 113 | 412 | 1.000000 | 0.389099 |
 
-The figures above were measured with reassignment on (the previous default) and have not been rerun with it off. This run predates `stop_when_requests_resolved` (on by default), which ends a run when the last request is resolved and takes the remaining cars offline then. It has not been rerun; fleet_utilization may be stale.
+Completion is 99.80% and cancellation 0.20% of the 10,000 requests. The run uses `stop_when_requests_resolved` (on by default). With reassignment on, on commit 7a58497 and before the early stop, it gave 9983 completed, 17 canceled, median 118 s, p90 420 s and fleet_utilization 0.385087 (about 76 s wall time).
 
 ## Caveats
 - The data only contains completed trips, so unfulfilled and canceled demand isn't there.

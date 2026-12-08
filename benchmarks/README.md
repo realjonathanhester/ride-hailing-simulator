@@ -199,3 +199,9 @@ python3 benchmarks/density_edge_effect.py --austin-levels A/density_level_summar
 `density_edge_effect.py` puts the two cities side by side per level (K*, cars per request, utilization, cars per 1,000
 requests/h) and for the fits, with a two-panel plot. Committed results: `benchmarks/density_study_synthetic/`.
 
+## Insights data: density ladder with reassignment off
+
+`insights_density_ladder.py` turns the `density_aggregate.py` output of a ladder rerun into the tidy CSVs under
+`reports/insights_data/density_ladder/` (one row per replicate and one per level, with provenance columns and the
+reassignment-on K* for comparison). See that folder's NOTES.md.
+
