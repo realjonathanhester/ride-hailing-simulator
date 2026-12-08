@@ -13,6 +13,8 @@ All tests are component tests, as required in [spec.md](spec.md#testing). Each t
 - [Ramped supply](#ramped-supply)
 - [Density ladder](#density-ladder)
 - [Density ladder fleet search](#density-ladder-fleet-search)
+- [Density study replicates, aggregation and fits](#density-study-replicates-aggregation-and-fits)
+- [Density study phase 3b](#density-study-phase-3b-censoring-osrm-spot-checks-synthetic-city)
 
 ## Fixture layout
 
@@ -508,7 +510,18 @@ Tests for `benchmarks/density_fleet_search.py` and `benchmarks/density_metrics.p
 
 Tests for `density_replicate_run.py`, `density_aggregate.py`, `density_fits.py` and `density_plots.py` are in `benchmarks/test_density_replicates.py`, run with the other Python tests. Synthetic inputs only; the fits and plots tests skip without scipy, numpy and matplotlib.
 
-- **Runner:** the plan has 20 cells (replicates 1 and up) in level order; the projection scales by the observed ratio but never below 1; all cells run in order inside the budget; the run stops before the next cell when the projection passes the budget, and before the first cell when the estimate alone is too big.
+- **Runner:** the projection ignores the observed ratio until 60 s of expected work are done; the plan has 20 cells (replicates 1 and up) in level order; the projection scales by the observed ratio but never below 1; all cells run in order inside the budget; the run stops before the next cell when the projection passes the budget, and before the first cell when the estimate alone is too big.
 - **Fits:** noise-free synthetic data recover the logistic midpoint and the power exponent; the extrapolation flag is set past 8x; the bootstrap is deterministic for a seed; replicates without a K\* are left out.
 - **Aggregation:** the geometric mean is the mean of logs; the noise calibration uses every replicate's probe at the fixed fleet; pooling lets a cancel that fails one small replicate pass; the pooled-bar fleet needs every larger grid point to pass; the pooled bootstrap is deterministic; level rows count reached replicates and leave out the rest; the seed and hash columns exist.
 - **Plots:** six PNG files are written, each under 120 KB.
+
+## Density study phase 3b (censoring, OSRM spot-checks, synthetic city)
+
+Tests are in `benchmarks/test_density_phase_three_b.py` and `benchmarks/test_density_synthetic.py`, run with the other Python tests (standard library; the fit tests skip without scipy and numpy).
+
+- **Censored report:** the level line shows the range of the censored replicates' master cars per request ("K\* above master (>1.15 to 1.31) in 4 of 8"); a level without censoring says none.
+- **Pooled bar:** bootstrap resamples that never pass are kept and the upper end is censored; an always-passing grid has no never-pass share; `pooled_at` reports trips, waits and the capped replicates; with a fake evaluator each replicate runs to its own master, is held there and flagged capped, and a repeated K shares one run.
+- **Excluded level:** the fit leaves the level out, the lowest fitted multiple and the reference point move, and noise-free parameters survive.
+- **OSRM check:** the settings switch to OSRM with the copied cache and refuse a non-straight-line base; the progress line is parsed; the stop rule uses the projection after 5% and the wall time; a closed port reads as down; the guarded run reports finished, failed and stopped; the straight-line numbers come from the K\* probe.
+- **Edge-effect comparison:** ratio and utilization gap per level, only shared levels are compared, a missing value gives an empty ratio, and the fit table has every parameter and point.
+- **Synthetic generator:** quantile draws; the arrival count has the Poisson mean and variance; times are sorted inside the window; the profile shape is followed and empty bins stay empty; square area and metre conversion; points inside the square; trip-length mean; a small square shortens trips through the redraw; directions are uniform; shifts overlap the window and are clipped; build files and stats; determinism for a seed; scaling with the multiple; the committed profile has the expected shape.
