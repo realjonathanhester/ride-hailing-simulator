@@ -106,7 +106,7 @@ def outputs_complete(output_dir):
 
 # --- metrics -------------------------------------------------------------------------------------------
 
-def window_row(trips, run_dir, start, end, flow_key="completed"):
+def window_row(trips, start, end):
     """Completion, cancellation, waits and car metrics over trips requested in [start, end)."""
     inside = [t for t in trips if start <= int(t["requested_at"]) < end]
     completed = [t for t in inside if t["status"] == "completed"]
@@ -124,13 +124,14 @@ def run_metrics(output_dir, requests_csv, window_start, window_end):
     with open(Path(output_dir) / "trips.csv", newline="") as f:
         trips = list(csv.DictReader(f))
     level = density_metrics.level_metrics(output_dir, requests_csv, window_start, window_end)
-    full = window_row(trips, output_dir, -ssm.BIG, ssm.BIG)
+    full = window_row(trips, -ssm.BIG, ssm.BIG)
     a, b = ssm.steady_window(requests_csv)
-    steady = window_row(trips, output_dir, a, b)
-    # steady-state trips are counted by dropoff in the window (a flow), as in density_metrics
-    flow = level["steady"]["completed"]
+    steady = window_row(trips, a, b)
+    # Dropoffs inside the steady window (a flow, as in density_metrics) over the requests made inside it. Not a completion rate:
+    # a dropoff can belong to a request made before the window, so this can pass 100% when the fleet is large.
+    dropoffs = level["steady"]["completed"]
     steady_requests = level["steady"]["requests"]
-    steady["completion_by_dropoff_percent"] = 100 * flow / steady_requests if steady_requests else None
+    steady["dropoffs_percent_of_requests_made"] = 100 * dropoffs / steady_requests if steady_requests else None
     for window, source in (("full", level["full"]), ("steady", level["steady"])):
         row = full if window == "full" else steady
         for key in ("utilization", "empty_share", "kilometres_per_trip", "trips_per_vehicle_hour"):
@@ -144,7 +145,7 @@ COLUMNS_BASE = ["multiple", "replicate", "k_star", "master_cars", "grid_ratio", 
 METRIC_COLUMNS = ["completion_percent", "cancellation_percent", "median_wait", "p90_wait",
                   "utilization", "empty_share", "kilometres_per_trip", "trips_per_vehicle_hour"]
 COUNT_COLUMNS = ["requests", "completed", "canceled"]  # extra CSV columns at the end, never in tables or plots
-COLUMNS = (COLUMNS_BASE + [f"{w}_{m}" for w in ("full", "steady") for m in METRIC_COLUMNS] + ["steady_completion_by_dropoff_percent"]
+COLUMNS = (COLUMNS_BASE + [f"{w}_{m}" for w in ("full", "steady") for m in METRIC_COLUMNS] + ["steady_dropoffs_percent_of_requests_made"]
            + [f"{w}_{c}" for w in ("full", "steady") for c in COUNT_COLUMNS])
 
 
@@ -244,8 +245,8 @@ def build_rows(cells, probes, work):
                 for m in METRIC_COLUMNS:
                     v = metrics[w][m]
                     row[f"{w}_{m}"] = round(v, 4) if isinstance(v, float) else v
-            v = metrics["steady"]["completion_by_dropoff_percent"]
-            row["steady_completion_by_dropoff_percent"] = round(v, 4) if v is not None else None
+            v = metrics["steady"]["dropoffs_percent_of_requests_made"]
+            row["steady_dropoffs_percent_of_requests_made"] = round(v, 4) if v is not None else None
             for w in ("full", "steady"):
                 for c in COUNT_COLUMNS:
                     row[f"{w}_{c}"] = metrics[w][c]

@@ -205,3 +205,5 @@ requests/h) and for the fits, with a two-panel plot. Committed results: `benchma
 `reports/insights_data/density_ladder/` (one row per replicate and one per level, with provenance columns and the
 reassignment-on K* for comparison). See that folder's NOTES.md.
 
+`insights_supply_response.py` writes the supply-response curves of `density_supply_response.py` (rerun with reassignment off) as tidy CSVs under
+`reports/insights_data/supply_response/`, with provenance columns and the reassignment-on comparison.
