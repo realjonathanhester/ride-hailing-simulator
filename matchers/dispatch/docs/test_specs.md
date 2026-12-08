@@ -1,6 +1,6 @@
 # Dispatch matcher: Test specification
 
-REVISED DRAFT. The only kind of test in `matchers/dispatch/` is a component test of the matcher itself, plus exactly one simulation smoke test (and the repositioning leakage tests, the one stated exception; see [Repositioning leakage](#repositioning-leakage-reposition_leakage_testgo)). There are no unit tests of internals (cost model, candidate generator, MeteredRouter, cache, supply model, stopping rule, or config parsing).
+REVISED DRAFT. The only kind of test in `matchers/dispatch/` is a component test of the matcher itself, plus the simulation smoke tests (and two stated exceptions: the repositioning leakage tests, see [Repositioning leakage](#repositioning-leakage-reposition_leakage_testgo), and the batch solver and gating tests, see [Batch assignment](#batch-assignment-batch_testgo)). There are no unit tests of internals (cost model, candidate generator, MeteredRouter, cache, supply model, stopping rule, or config parsing).
 
 ## Rule
 
@@ -24,10 +24,11 @@ matchers/dispatch/
 ├── properties_test.go      # generated MatchInputs: exact vs exhaustive, monotone cost, deterministic, vs greedy
 ├── reposition_test.go      # repositioning through Match: off by default, opt-in and hash when off, gap, inbound supply, limits, no reposition for changed cars
 ├── reposition_leakage_test.go # repositioning leakage: truncation, perturbation, latest requested_at (simulation level, the stated exception)
-├── smoke_test.go           # the one simulation-level test
+├── batch_test.go           # batch assignment: solver vs brute force, gating loop, Match on ticks, batch smoke run
+├── smoke_test.go           # the simulation smoke test
 └── testdata/
     ├── dispatch/           # matcher config TOML passed to Init (`base_dispatch.toml` and variants)
-    └── smoke/              # the smoke fixture only: settings.toml, supply.csv, requests.csv
+    └── smoke/              # the smoke fixture: settings.toml, batch_settings.toml (batching on, 10 s ticks), supply.csv, requests.csv
 ```
 
 `helpers_test.go` is the only shared test helper. It does not test anything on its own.
@@ -197,6 +198,45 @@ Requests after `t` are perturbed: one in three deleted, one in three moved 0.01 
 
 In every leakage run, every decision's `latest_requested_at_used` is at or before its `decided_at`.
 
+### Batch assignment (`batch_test.go`)
+
+The solver and gating cases are the stated exception to the no-internals rule: they call `solveAssignment` and `gatedAssignment` directly, because only brute force can check optimality. Configs `batch_assignment.toml` (base plus `batch_assignment_enabled = true`) and inline `fidelity = "exact"` configs, with `batch_matching_interval_seconds = 10` in the settings.
+
+#### `solve_assignment_matches_brute_force_on_random_instances`
+- 3,000 seeded random instances of 0–6 requests by 0–6 cars, with missing pairs, infeasible edges and integer costs (many ties). The solver's assigned count and total cost equal brute force (most requests assigned, then lowest total), no car is used twice, no infeasible edge is used, and a second solve returns the same assignment.
+
+#### `solve_assignment_prefers_assigning_more_requests_over_lower_cost`
+- The dummy column never beats a feasible car, however expensive, and an infeasible edge is never used.
+
+#### `solve_assignment_breaks_ties_by_request_and_car_order`
+- All-equal costs assign request i to car i, and one request with three tied cars takes the first car by ID.
+
+#### `gated_assignment_ends_with_every_chosen_edge_exact_and_equals_all_exact_solve`
+- 2,000 random instances whose bounds are at most the exact costs, settled at their exact costs. Every chosen edge ends exact, the count and total equal a solve with every edge exact from the start, there are at most `edges + 1` solves, and each edge is settled at most once.
+
+#### `gated_assignment_fails_clearly_at_the_solve_cap`
+- With a cap of one solve and an edge to settle, the loop returns the error "unsettled chosen edges after 1 solves (cap 1)". A settle function that leaves an edge unsettled is an error, not a loop.
+
+#### `batch_assignment_lowers_total_cost_over_sequential_on_a_tick`
+- Two open requests (Coit Tower, then the Ferry Building) and idle cars at Union Square and Painted Ladies, exact fidelity. Sequentially, the older request takes the Union Square car. Batched on a tick, it takes the Painted Ladies car and the younger request takes the Union Square car. The summary reports one tick of two requests, and both decision rows have trigger `batch_tick` and fidelity 2.
+
+#### `batch_assignment_only_observes_between_ticks`
+- With batching on, `request`, `supply_online` and `supply_offline` calls return no changes and make no router calls.
+
+#### `batch_tick_solves_then_reassigns_then_repositions`
+- The forward-dispatched reassignment input on a tick, plus an open request at Coit Tower, with repositioning on. The joint solve gives the idle Coit Tower car to the open request, so the forward-dispatched request stays on the Kezar car, and the car the solve used gets no reposition. The same input on `supply_online` returns nothing.
+
+#### `batch_assignment_needs_the_core_batch_interval`
+- `Init` with batching on and no `batch_matching_interval_seconds` fails, naming that setting.
+
+#### `batch_assignment_off_keeps_the_config_hash`
+- The default config and an explicit `batch_assignment_enabled = false` keep hash `41233c59…9909be`. Batching on adds `"batch_assignment_enabled":true` to the end of the canonical JSON.
+
+#### `batch_assignment_smoke_assigns_on_ticks`
+- The smoke fixture with `batch_settings.toml`. The first request (at the first `requested_at`) is first assigned at the first tick, 10 s later. The second request arrives on a tick and is assigned at that tick. Both complete, and `batch_ticks.csv` is written.
+
+Byte-identity with batching off is checked outside `go test`, against the 30 saved baseline runs (see the PR).
+
 ### Smoke test (`smoke_test.go`)
 
 Exactly one simulation-level test, `dispatch_smoke_runs_through_simulator`. It is the only test that calls `runner.RunFiles`.
@@ -208,6 +248,6 @@ Exactly one simulation-level test, `dispatch_smoke_runs_through_simulator`. It i
 
 - An A/B of dispatch versus `greedy_nearest_eta` on `austin_weekday_100` (or any other benchmark). Internal comparisons may be run by hand; they are not part of this test plan.
 - Any other simulation-level or CLI-level test.
-- Unit tests of internals, including config-key rejection and config-hash stability as standalone cases (unknown keys still fail `Init`; that is not a dedicated test).
+- Unit tests of internals (except the batch solver and gating loop above), including config-key rejection and config-hash stability as standalone cases (unknown keys still fail `Init`; that is not a dedicated test).
 
 A byte-identity test that a greedy run without `matching_config` keeps its `run_metadata.csv` columns would live in the core `tests/` folder, as part of the lifecycle core change, not in `matchers/dispatch/`. Whether to add it is an open question in [spec.md](spec.md#open-questions).

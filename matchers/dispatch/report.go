@@ -135,6 +135,28 @@ func (m *Matcher) Summary() (model.MatcherSummary, error) {
 		}
 		files = append(files, model.MatcherFile{Name: RepositionDecisionsFile, Data: data})
 	}
+	if m.config.BatchAssignmentEnabled {
+		var ticks, withRequests, requests, solves, largest int64
+		for _, row := range m.batch.rows {
+			ticks++
+			requests += int64(row.requests)
+			solves += int64(row.solves)
+			if row.requests > 0 {
+				withRequests++
+			}
+			largest = max(largest, int64(row.requests))
+		}
+		fields["batch_ticks"] = integer(ticks)
+		fields["batch_ticks_with_requests"] = integer(withRequests)
+		fields["batch_requests"] = integer(requests)
+		fields["batch_largest_requests"] = integer(largest)
+		fields["batch_solves"] = integer(solves)
+		data, err := m.batchTicks()
+		if err != nil {
+			return model.MatcherSummary{}, err
+		}
+		files = append(files, model.MatcherFile{Name: BatchTicksFile, Data: data})
+	}
 	return model.MatcherSummary{ConfigSHA256: m.config.sha256(), Fields: fields, Files: files}, nil
 }
 
