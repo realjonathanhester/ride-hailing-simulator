@@ -15,6 +15,7 @@ REVISED DRAFT, for review. A supply-aware matching hook for ride-hailing-simulat
 - [Objective and cost function](#objective-and-cost-function)
 - [Forward dispatch](#forward-dispatch)
 - [Repositioning](#repositioning)
+- [Batch assignment](#batch-assignment)
 - [Configuration](#configuration)
 - [Outputs and metrics](#outputs-and-metrics)
 - [Testing](#testing)
@@ -35,14 +36,14 @@ Non-goals (v1):
 
 - Pooling. One request per match; with `pooling_enabled = true` the matcher still never puts two riders aboard at once.
 - Pickup swap, handoffs and transfers. Cars that hold handoff stops are left untouched and are not candidates.
-- Batch (bipartite) assignment. v1 assigns sequentially; the `Assigner` interface leaves room for it.
+- Batch (bipartite) assignment by default. It is optional and **off by default; opt in with `batch_assignment_enabled = true`** (see [Batch assignment](#batch-assignment)). The default assigns each request sequentially as it arrives.
 - Hard routing-call caps, and many-to-many `Prefetch` (it would bill pairs the stopping rule would skip).
 - Pricing, and demand forecasting beyond a trailing arrival count. Repositioning is optional: **off by default; opt in with `reposition_enabled = true`** (see [Repositioning](#repositioning)).
 - Any public claim about performance. A/B results are internal only.
 
 ## Folder layout and plug-in
 
-Matcher-only commits touch only `matchers/dispatch/`. The lifecycle, `[hooks] matching_config`, and the stock-binary imports are a separate core change (files listed below). Layout: `docs/spec.md`, `docs/test_specs.md`, `README.md`; `dispatch.go` (Init, Match, Summary), `candidates.go`, `routing.go` (MeteredRouter, Ledger, cache), `cost.go`, `supply.go`, `forward.go`, `reposition.go`, `config.go`, `report.go`, `register.go` (`runner.RegisterMatcher("dispatch", ...)` in `init`); test files `helpers_test.go`, `forward_test.go`, `supply_test.go`, `routing_test.go`, `reassignment_test.go`, `properties_test.go`, `reposition_test.go`, `reposition_leakage_test.go`, `smoke_test.go`; and `testdata/dispatch/` (matcher configs) plus `testdata/smoke/` (the one simulation fixture). `[hooks] matching = "dispatch"` selects it. Config comes through Init. There is no package-level `Configure` and no `rhs-dispatch`.
+Matcher-only commits touch only `matchers/dispatch/`. The lifecycle, `[hooks] matching_config`, and the stock-binary imports are a separate core change (files listed below). Layout: `docs/spec.md`, `docs/test_specs.md`, `README.md`; `dispatch.go` (Init, Match, Summary), `candidates.go`, `routing.go` (MeteredRouter, Ledger, cache), `cost.go`, `supply.go`, `forward.go`, `reposition.go`, `batch.go` (batch assignment in a cycle), `assignment.go` (Hungarian solver and gating loop), `config.go`, `report.go`, `register.go` (`runner.RegisterMatcher("dispatch", ...)` in `init`); test files `helpers_test.go`, `forward_test.go`, `supply_test.go`, `routing_test.go`, `reassignment_test.go`, `properties_test.go`, `reposition_test.go`, `reposition_leakage_test.go`, `batch_test.go`, `smoke_test.go`; and `testdata/dispatch/` (matcher configs) plus `testdata/smoke/` (the smoke fixture, and `batch_settings.toml` for the batch smoke run). `[hooks] matching = "dispatch"` selects it. Config comes through Init. There is no package-level `Configure` and no `rhs-dispatch`.
 
 ## Matcher lifecycle (core change)
 
@@ -174,6 +175,8 @@ One `Match` call is one cycle:
 2. **Select work.** Unassigned requests (`requested`), oldest `requested_at` then `request_id`. If `reassignment_enabled` and the trigger is `supply_online` or `batch_tick`, also assigned requests whose car has not arrived, after the unassigned ones. Skip `waiting_for_handoff`.
 3. **Per request:** generate, bound, prune, evaluate under the routing-cost stopping rule, choose. Apply the choice to working plans so later requests see it. A car gets at most one new request per cycle.
 4. **Emit** a `PlanChange` for every car whose working plan differs from its input plan, sorted by `supply_id`.
+
+With `batch_assignment_enabled`, only `batch_tick` calls run steps 2–4; every other call only updates demand history and returns nothing. In step 3 the unassigned requests are assigned jointly by one solve instead of one by one, and reassignment then runs sequentially over the cars the solve left. See [Batch assignment](#batch-assignment).
 
 ## Candidate generation and pruning
 
@@ -337,6 +340,21 @@ The target is the centroid of the demand origins counted in `z`. The car goes to
 
 **No offline_at.** Dispatch does not use a car's `offline_at` for any decision, matching or repositioning: a real platform doesn't know when a driver will go offline. The supply view's `OfflineAt` (core, #47) is ignored. There is no shift-end buffer. The `going_offline` state is still excluded, because it is observable.
 
+## Batch assignment
+
+Optional, **off by default; opt in with `batch_assignment_enabled = true`** in the `[dispatch]` table. The window is the core's `batch_matching_interval_seconds`. There is no dispatch-side window, and `Init` fails when batching is on and that core setting is unset. There is no core change: the core already calls the matcher on fixed ticks, and every call carries every open request.
+
+- **Global ticks.** Ticks fall at `simulation_start_at + k × interval`. A request waits for the next tick: at most one interval, about half an interval on average. A request that arrives at a tick's timestamp is assigned at that tick, because the core processes requests before batch ticks at the same time. Arrival-anchored windows would need a core wake-up per request, or would wait up to almost two intervals on fixed ticks.
+- **Between ticks** (`request`, `supply_online`, `supply_offline`), the matcher only records newly seen requests for demand history and returns nothing. Reassignment and repositioning also wait for the tick.
+- **Each tick:** (1) the joint solve over the unassigned requests, (2) sequential reassignment of assigned requests (as in the [match cycle](#match-cycle)) over the cars the solve left, (3) repositioning, when `reposition_enabled`.
+- **Problem.** Rows are the unassigned requests, sorted by `request_id`. Columns are the cars that appear among any request's kept candidates, sorted by `supply_id`: open cars (idle or repositioning) and forward-dispatch-eligible busy cars. A car is one kind or the other, never both. Edges are each request's candidates after the existing generation and pruning, with the same limits, radius, deadline and forward-dispatch rules. Each car takes at most one new request per tick, as in a sequential cycle.
+- **Unassigned is a dummy column per request.** Its cost exceeds any full assignment's total J (one plus the sum over rows of each row's largest edge cost), so the solver assigns as many requests as possible first and minimizes total J second. A request is left unassigned only when no feasible edge can be given to it.
+- **Solver.** The Hungarian algorithm (shortest augmenting paths with potentials), pure Go in `assignment.go`, with no dependency. Rows and columns are taken in ID order, and strict comparisons keep the lower index on ties, so the result is deterministic. Ticks hold a handful of requests (at most 4–7 on the benchmarks), so a solve takes microseconds.
+- **Routing-call gating.** Every edge starts at its tier-0 lower bound cost. The loop solves, then settles each chosen edge that isn't settled yet, then solves again, until every chosen edge is settled. Bounds are admissible, so once every chosen edge is exact the assignment is optimal for the exact costs. Settling one edge uses the per-edge dollar rule of the [stopping rule](#routing-cost-and-fidelity): with `J*` the request's best exact J so far (or its best tier-1 J when none is exact), spend the call iff `J* − cost_bound > call_cost`. Cached legs are free and always exacted. A skipped edge keeps its tier-1 J and is settled. An exact edge whose wait misses the pickup deadline, or a forward-dispatch edge whose exact wait is more than `forward_dispatch_max_extra_wait_seconds` behind the request's best open tier-1 wait (fixed at pruning), or one the router can't route, becomes infeasible. Each round settles at least one edge, so the loop ends within `edges + 1` solves. That count is also its cap, and reaching it is a matcher error, not a silent fallback. The cache is unchanged.
+- **Decisions.** One `dispatch_decisions.csv` row per request per tick (trigger `batch_tick`), in the sequential order (oldest `requested_at`, then `request_id`). Routing counts are the elements charged for that request's edges.
+- **Handoffs.** With `handoffs_enabled`, the core also calls the matcher with trigger `batch_tick` at a handoff dropoff. Batch assignment treats that call as a tick.
+- **Byte-identity.** With batching off, `Match` takes the sequential path unchanged, and `batch_assignment_enabled` is left out of the canonical JSON, so runs keep their bytes and `matcher_config_sha256`.
+
 ## Configuration
 
 Read in `Init` from `MatchInit.Config`, `[dispatch]` section. Unknown keys are an error. The resolved config is hashed as described under [lifecycle](#matcher-lifecycle-core-change).
@@ -385,8 +403,9 @@ Time-based eligibility caps (`forward_dispatch_max_remaining_seconds`, `forward_
 | `reposition_min_idle_seconds` | int | 0 | Only cars seen standing idle at least this long move |
 | `reposition_compliance` | float | 1.0 | Share of drivers who follow repositions, chosen deterministically: the first 8 bytes of SHA-256(`supply_id`) as a fraction of 2^64, below this value |
 | `reposition_wait_saved_seconds` | float | 600 | Rider wait one car saves in an undersupplied zone: the value scale of the zone-gap proxy. 600 is the tuned value locked on the three tune sets (the untuned proposal was 300) |
+| `batch_assignment_enabled` | bool | false | Assign requests jointly on the core's batch ticks (see [Batch assignment](#batch-assignment)). Off by default; opt in with `batch_assignment_enabled = true`, which needs the core `batch_matching_interval_seconds`. Left out of the config hash and `dispatch_config.json` while false |
 
-Core settings read from `MatchInput.Settings` (and `MatchInit.Settings`): `reassignment_enabled`, `pooling_enabled` (ignored beyond "never pool"), `dropoff_dwell_seconds`, `pickup_dwell_seconds`. `[matching] max_candidate_cars` is ignored.
+Core settings read from `MatchInput.Settings` (and `MatchInit.Settings`): `reassignment_enabled`, `pooling_enabled` (ignored beyond "never pool"), `dropoff_dwell_seconds`, `pickup_dwell_seconds`, and `batch_matching_interval_seconds` (checked in `Init` when batching is on). `[matching] max_candidate_cars` is ignored.
 
 ## Outputs and metrics
 
@@ -404,10 +423,12 @@ Core outputs are unchanged. After `Summary`, the runner writes `matcher_summary.
 | Reposition decisions (repositioning on): count, and one row each in `reposition_decisions.csv`: `decided_at`, `trigger`, `supply_id`, `source_zone`, `target_zone`, `target_lat`, `target_lng`, `source_supply`, `source_demand`, `target_supply`, `target_demand`, `target_gap`, `travel_seconds_estimate`, `value_dollars`, `cost_dollars`, `driver_cost_per_hour_effective`, `latest_requested_at_used` | `matcher_summary.json` `reposition_decisions`; `reposition_decisions.csv` |
 | Repositions started, arrived and interrupted, and reposition meters | core supply event log |
 | Mean regret in dollars (audit runs only) | decisions |
+| Time from request to first assignment, mean, p50 and p90: `first_assigned_at − requested_at` | core `trips.csv` |
+| Batch ticks (batching on): `batch_ticks`, `batch_ticks_with_requests`, `batch_requests`, `batch_largest_requests`, `batch_solves`, and one row per tick in `batch_ticks.csv`: `decided_at`, `requests`, `cars`, `edges`, `assigned`, `solves`, `elements_charged` | `matcher_summary.json`; `batch_ticks.csv` |
 
 ## Testing
 
-The only tests in `matchers/dispatch/` are component tests of the matcher: each one builds a `model.MatchInput`, calls `Match`, and asserts on the plan changes (routing counts come from a fake router or from `Summary`). Property-style cases use generated `MatchInput`s the same way. There is exactly one simulation-level test, a smoke run through `runner.RunFiles`. There are no unit tests of internals, and no A/B or other simulation tests. Cases and file layout are in [test_specs.md](test_specs.md). `go test ./matchers/dispatch/...` runs them; they also run under `go test ./...`.
+The only tests in `matchers/dispatch/` are component tests of the matcher: each one builds a `model.MatchInput`, calls `Match`, and asserts on the plan changes (routing counts come from a fake router or from `Summary`). Property-style cases use generated `MatchInput`s the same way. There is one simulation-level smoke run through `runner.RunFiles`, plus a batch smoke run. There are no unit tests of internals except the batch solver and gating loop, which are checked directly against brute force, and no A/B or other simulation tests. Cases and file layout are in [test_specs.md](test_specs.md). `go test ./matchers/dispatch/...` runs them; they also run under `go test ./...`.
 
 ## Open questions
 
@@ -421,7 +442,7 @@ Still open:
 4. ~~Is the $0.005 default `routing_call_cost` right?~~ Resolved: the default is the `high` preset, `$0.001` per uncached element, about 0.18 s of rider wait at $20/hour. `medium` stays the list-price preset at `$0.005` (assumed ~$5 / 1,000 commercial matrix elements, about 0.9 s of wait); the old 5-second medium (~$0.03 at $20/hour) is not used.
 5. Supply scaling is applied to the driver rate, not the rider rate, so wait is valued the same in dense and sparse areas. Is that the right hook?
 6. ~~Should the time defaults and the new dollar rates be confirmed together by a sweep on `austin_weekday_100`?~~ Addressed by a mid-size OSRM sweep with held-out seeds; `austin_weekday_100` is too small to tune on. Dollar rates were left at $20 / $6; `g_max` and `candidate_radius_meters` were retuned.
-7. Is v1.1 batch assignment on `batch_tick` (min-cost bipartite matching over the pruned candidate graph) in scope after v1?
+7. ~~Is v1.1 batch assignment on `batch_tick` (min-cost bipartite matching over the pruned candidate graph) in scope after v1?~~ Built as an option, off by default (see [Batch assignment](#batch-assignment)).
 8. Is the trailing arrival count enough for `D_L`, or should a demand forecast plug in through `SupplyModel`?
 9. `rhs-sweep` has no flag to grid over `matching_config` files. Add one in a follow-up, or leave sweep invocation to a settings file per arm?
 10. Init's `SimulationInfo` uses the planned horizon, not realized end, and a bounding box rather than a named region (the core has no region field; timezone and router dataset already sit on `Settings`). Is that sufficient?
@@ -434,6 +455,8 @@ Still open:
     - **With the shift-end buffer**, which was later removed, repositioning on had: deadhead ratio 0.23 → 0.29 (peak_under_hold), 0.13 → 0.28 (midday_balanced_hold), 0.11 → 0.24 (morning_over_hold); one lost completion, peak `ra_1384795`; and 261 of 506 (52%), 281 of 967 (29%) and 106 of 620 (17%) repositions started interrupted. The bullets above are without the buffer.
     - **Limits of the leakage tests.** The truncation and perturbation tests catch later request-file rows changing earlier decisions, but would miss subtle indirect leakage. For example, removing the `requested_at <= now` filter, or setting the zone grid's longitude scale from a bounding box over all requests, did not make them fail. The latest-`requested_at` check is self-reported by the code it checks.
 14. Retune without the shift-end buffer after batch assignment lands.
+15. **One new request per car per tick.** The batch solve is a one-to-one assignment, so a car takes at most one new request per tick, as in a sequential cycle. Pooling, or queueing two requests on one car in one tick, needs car capacity above one. That is a min-cost flow, not the Hungarian algorithm, plus insertion costs for the shared plan. Worth it only once pooling is in scope.
+16. **Should batch assignment be on by default?** Internal holdout results (see the PR) with 5 s and 10 s windows against immediate matching, repositioning off: completions, waits and deadhead stayed within a few seconds or units of immediate, the summed objective fell 3–4%, and riders waited a mean of about 2 s (5 s) or 4.6 s (10 s) longer for a car. Kept off by default; revisit with more seeds or denser demand, where ticks hold more competing requests.
 
 ## Decisions
 
@@ -443,6 +466,6 @@ Still open:
 4. **Supply context is free.** Grid counts never compete with routing for spend.
 5. **15-minute rider ETA tolerance.** Forward-dispatch remaining time is 900 s, extra wait is 600 s, and generation radius and demand windows follow that horizon. Those caps stay in seconds. Soft forward dispatch is unchanged in structure.
 6. **No hard routing caps.** `routing_call_cost` is dollars per billed element and is compared directly to the bounded gain in `J`; it does not stop a run.
-7. **Component tests of the matcher, not of its internals.** Every behavior test goes through `Match`. One smoke test runs the simulator. A/B comparisons are not tests.
+7. **Component tests of the matcher, not of its internals.** Every behavior test goes through `Match`. The one exception is the batch solver and its gating loop, which are compared with brute force and an all-exact solve on random instances. One smoke test runs the simulator. A/B comparisons are not tests.
 8. **`g_max = 1` and a 15 km candidate radius.** Mid-size OSRM holdouts (not `austin_weekday_100`) showed that capping `g` at 1 and widening generation to 15 km raised completions toward greedy without a rider-wait regression on those sets. Component-test fixtures that need the old clip or radius set them explicitly.
 9. **Repositioning in the matcher, off by default; opt in with `reposition_enabled = true`, with the tuned settings applying when on.** The owner chose the matcher over the driver behavior plugin because the matcher already sees every car and request and has the supply context. It reuses the core's existing repositioning path through an optional plan-change field, and the dispatch dollars `v_r` and `c_d · g` price moves as they price pickups. A zone gap built from past requests only stands in for expected wait saved in v1. It was built off by default. After the evaluation (tuned on the tune sets, then one holdout run), the owner chose to turn it on by default with the locked config (`reposition_wait_saved_seconds = 600`). On the hold sets, default-on lowered median and p90 wait on all three sets, completed one fewer request on peak_under_hold, and raised the deadhead ratio; results are internal only. **(updated again)** After the shift-end buffer was removed, the rerun also lost one morning_over_hold completion, and midday_balanced_hold's median wait went above off's. The decision is now that repositioning is off by default, as opt-in, and the default keeps the earlier outputs and config hash. See open questions 13 and 14.

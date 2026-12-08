@@ -7,6 +7,7 @@
 package dispatch
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -27,6 +28,7 @@ type Matcher struct {
 	supply     *gridSupply
 	reposition *repositioner
 	report     report
+	batch      batchReport
 }
 
 // New returns a matcher with the default config until Init is called.
@@ -38,6 +40,9 @@ func (m *Matcher) Init(init model.MatchInit) error {
 	config, err := parseConfig(init.Config)
 	if err != nil {
 		return err
+	}
+	if config.BatchAssignmentEnabled && init.Settings.BatchMatchingIntervalSeconds == nil {
+		return fmt.Errorf("dispatch config: batch_assignment_enabled needs the core setting batch_matching_interval_seconds, which sets the batch window")
 	}
 	m.setup(config)
 	m.info = init.Simulation
@@ -52,6 +57,7 @@ func (m *Matcher) setup(config Config) {
 	m.supply = newGridSupply(&m.config)
 	m.reposition = newRepositioner(&m.config)
 	m.report = report{}
+	m.batch = batchReport{}
 }
 
 // cycle is the working state of one Match call.
@@ -82,6 +88,12 @@ func (m *Matcher) Match(in model.MatchInput) []model.PlanChange {
 		m.router.cache = map[cacheKey]LegCost{}
 	}
 	m.router.router = in.Router
+	if m.config.BatchAssignmentEnabled && in.Trigger != model.TriggerBatchTick {
+		// Batch assignment: every call between ticks only observes, so
+		// requests wait for the next tick.
+		m.supply.Observe(in)
+		return nil
+	}
 	cy := m.newCycle(in)
 	m.supply.Observe(in)
 	m.supply.cycle = cy
@@ -106,6 +118,10 @@ func (m *Matcher) Match(in model.MatchInput) []model.PlanChange {
 	}
 	order(open)
 	order(assigned)
+	if m.config.BatchAssignmentEnabled {
+		cy.assignBatch(open)
+		open = nil
+	}
 	for _, r := range append(open, assigned...) {
 		cy.decide(r)
 	}

@@ -63,6 +63,12 @@ type Config struct {
 	RepositionMinIdleSeconds    int64   `toml:"reposition_min_idle_seconds" json:"-"`
 	RepositionCompliance        float64 `toml:"reposition_compliance" json:"-"`
 	RepositionWaitSavedSeconds  float64 `toml:"reposition_wait_saved_seconds" json:"-"`
+
+	// Batch assignment (docs/spec.md, Batch assignment). Off by default. When
+	// on, requests wait for the core's batch ticks (batch_matching_interval_seconds)
+	// and are assigned jointly at each tick. Left out of the canonical JSON,
+	// and so of the config hash, while false.
+	BatchAssignmentEnabled bool `toml:"batch_assignment_enabled" json:"-"`
 }
 
 // repositionJSON is the reposition part of the canonical JSON, written only
@@ -83,20 +89,30 @@ type repositionJSON struct {
 // configFields is Config without its methods, for plain JSON encoding.
 type configFields Config
 
-// MarshalJSON writes the config fields in order and, only when
-// repositioning is on, the reposition fields after them.
+// MarshalJSON writes the config fields in order, then the reposition
+// fields only when repositioning is on, then batch_assignment_enabled only
+// when batch assignment is on.
 func (c Config) MarshalJSON() ([]byte, error) {
-	base, err := json.Marshal(configFields(c))
-	if err != nil || !c.RepositionEnabled {
-		return base, err
-	}
-	extra, err := json.Marshal(repositionJSON{c.RepositionEnabled, c.RepositionZoneMeters, c.RepositionMaxMeters, c.RepositionMaxSeconds,
-		c.RepositionCooldownSeconds, c.RepositionHysteresisDollars, c.RepositionMinGapRequests, c.RepositionMinIdleSeconds,
-		c.RepositionCompliance, c.RepositionWaitSavedSeconds})
+	out, err := json.Marshal(configFields(c))
 	if err != nil {
 		return nil, err
 	}
-	return append(append(base[:len(base)-1], ','), extra[1:]...), nil
+	appendObject := func(extra []byte) {
+		out = append(append(out[:len(out)-1], ','), extra[1:]...)
+	}
+	if c.RepositionEnabled {
+		extra, err := json.Marshal(repositionJSON{c.RepositionEnabled, c.RepositionZoneMeters, c.RepositionMaxMeters, c.RepositionMaxSeconds,
+			c.RepositionCooldownSeconds, c.RepositionHysteresisDollars, c.RepositionMinGapRequests, c.RepositionMinIdleSeconds,
+			c.RepositionCompliance, c.RepositionWaitSavedSeconds})
+		if err != nil {
+			return nil, err
+		}
+		appendObject(extra)
+	}
+	if c.BatchAssignmentEnabled {
+		appendObject([]byte(`{"batch_assignment_enabled":true}`))
+	}
+	return out, nil
 }
 
 // Dollars is a float64 that may be +Inf (fidelity bound_only). It is written
