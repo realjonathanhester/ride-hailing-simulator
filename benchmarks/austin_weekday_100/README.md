@@ -18,18 +18,20 @@ Built only from `benchmarks/austin_weekday_10k/requests.csv` and `supply.csv`. S
 
 ## Reference run
 
-settings.toml is the same as the 10k scenario: `greedy_nearest_eta`, `straight_line` at 8 m/s, assignment timeout 300 s, pickup timeout 1200 s, dwells 30/15 s, pooling off, reassignment on, `timezone = "America/Chicago"`.
+settings.toml is the same as the 10k scenario: `greedy_nearest_eta`, `straight_line` at 8 m/s, assignment timeout 300 s, pickup timeout 1200 s, dwells 30/15 s, pooling off, reassignment off (`reassignment_enabled = false`, the benchmark default since this change), `timezone = "America/Chicago"`.
 
 | routing | requests_completed | requests_canceled | median_wait_seconds | p90_wait_seconds | fleet_utilization | wall time |
 |---|---|---|---|---|---|---|
-| straight_line | 100 | 0 | 416 | 781 | 0.295777 | about 0.1 s |
+| straight_line | 100 | 0 | 437 | 778 | 0.301448 | about 0.1 s |
 | osrm (Austin, no candidate pruning, no cache) — stale, measured on the old 143-shift supply and before the early stop, not rerun | 99 | 1 | 200 | 458 | 0.090035 | about 17 s |
+
+With reassignment on (the previous default) the straight-line run gave median 416 s, p90 781 s and fleet_utilization 0.295777.
 
 The run ends at 19:49:45 local time, when the last request is resolved (`stop_when_requests_resolved`, on by default), and cars still online go offline then. Without the early stop it ran to 20:00 with fleet_utilization 0.277394; trips and waits are unchanged.
 
 ## Supply scale
 
-At the source ratio (`SUPPLY_SCALE = 1.0`, 143 shifts) cars were only about 12% busy. A straight-line sweep (run before the early stop, so utilization there runs to 20:00) of `build.py --supply-scale` on this benchmark (same seed; requests.csv is identical at every scale):
+At the source ratio (`SUPPLY_SCALE = 1.0`, 143 shifts) cars were only about 12% busy. A straight-line sweep (run with reassignment on, before the early stop, so utilization there runs to 20:00) of `build.py --supply-scale` on this benchmark (same seed; requests.csv is identical at every scale):
 
 | scale | shifts | completed | canceled | median wait s | p90 wait s | fleet_utilization |
 |---|---|---|---|---|---|---|

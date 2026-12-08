@@ -147,7 +147,7 @@ class CsvTests(unittest.TestCase):
             self.assertIs(sweep.reassignment_enabled(path), True)
             path.write_text("[a]\nx = 1\n")
             self.assertIsNone(sweep.reassignment_enabled(path))
-        self.assertIs(sweep.reassignment_enabled(Path(__file__).with_name("density_study_settings.toml")), True)
+        self.assertIs(sweep.reassignment_enabled(Path(__file__).with_name("density_study_settings.toml")), False)
         self.assertIn("reassignment_enabled", sweep.COLUMNS)
 
     def test_headline_columns_are_percent_and_counts_come_last(self):
