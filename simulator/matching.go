@@ -582,6 +582,7 @@ func (s *Simulator) installPlan(c *car, plan []model.Stop, planned []model.Locat
 		s.log(c, "plan_rejected", "", nil)
 		return
 	}
+	s.activity++
 	s.log(c, "plan_updated", "", planned)
 	if len(plan) == 0 {
 		s.becameEmpty(c)

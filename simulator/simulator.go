@@ -153,6 +153,11 @@ type Simulator struct {
 
 	// resolvedRequests counts requests that reached completed or canceled.
 	resolvedRequests int
+
+	// activity counts applied non-tick events and plan and reposition changes;
+	// activityAtTick is its value when the last batch tick was processed, and
+	// ticksSeen counts processed ticks.
+	activity, activityAtTick, ticksSeen int
 }
 
 // New creates a simulator with the given hooks.
@@ -365,7 +370,14 @@ func (s *Simulator) Run(requests []model.Request, supplies []model.Supply) (*Res
 		if e.kind != eventBatchTick && e.at > s.endAt {
 			s.endAt = e.at
 		}
+		if e.kind != eventBatchTick {
+			s.activity++
+		}
 		s.apply(e)
+		if e.kind == eventBatchTick {
+			s.ticksSeen++
+			s.activityAtTick = s.activity
+		}
 		s.reportProgress(false)
 		if s.settings.StopWhenRequestsResolved && s.allRequestsResolved() {
 			stoppedEarly = true
@@ -434,6 +446,11 @@ func (s *Simulator) hasLiveWork() bool {
 	// Ticks keep going for it while a car is online to take it; without an
 	// online car nothing can serve it, so ticks alone don't keep the run going.
 	if s.allRequestsResolved() {
+		return false
+	}
+	// One whole tick interval that changed nothing (no assignment, no plan
+	// change, no other event) means the unresolved requests cannot be served.
+	if s.ticksSeen > 0 && s.activity == s.activityAtTick {
 		return false
 	}
 	for _, c := range s.cars {
@@ -919,6 +936,7 @@ func (s *Simulator) startReposition(c *car, target model.Location) {
 	c.startLeg(legs[0].DistanceMeters, s.now+legs[0].DurationSeconds, paths[0])
 	c.version++
 	s.push(&event{at: c.legEndAt, priority: priorityDropoff, id: c.input.SupplyID, kind: eventArrive, version: c.version})
+	s.activity++
 	s.log(c, "reposition_started", "", planned)
 }
 

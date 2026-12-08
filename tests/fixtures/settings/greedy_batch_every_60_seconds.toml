@@ -1,0 +1,13 @@
+# Baseline plus a batch tick every 60 s
+[simulation]
+pooling_enabled = false
+reassignment_enabled = true
+pickup_dwell_seconds = 0
+dropoff_dwell_seconds = 0
+default_num_requested_seats = 1
+default_num_available_seats = 4
+average_speed_meters_per_second = 10.0
+batch_matching_interval_seconds = 60
+[hooks]
+matching = "greedy_nearest_eta"
+routing = "straight_line"
