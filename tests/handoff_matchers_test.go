@@ -500,3 +500,24 @@ func (captureRealizedDistanceMatcher) Match(in model.MatchInput) []model.PlanCha
 		{RequestID: id, Type: model.Dropoff, Location: handoff},
 	}}}
 }
+
+func init() {
+	mustRegisterHandoff("reject_batch_and_reposition_matcher", rejectBatchAndRepositionMatcher{})
+}
+
+// rejectBatchAndRepositionMatcher proposes the same invalid linked handoff as
+// reject_second_car_matcher and, in the same batch, a reposition for the idle
+// Ferry Building car, which no plan change touches.
+type rejectBatchAndRepositionMatcher struct{}
+
+func (rejectBatchAndRepositionMatcher) Match(in model.MatchInput) []model.PlanChange {
+	changes := rejectSecondCarMatcher{}.Match(in)
+	for _, s := range in.Supplies {
+		if s.SupplyID == "car_at_ferry_building" && len(s.Plan) == 0 &&
+			(s.State == model.StateIdle || s.State == model.StateRepositioning) {
+			target := coitTower
+			changes = append(changes, model.PlanChange{SupplyID: s.SupplyID, Reposition: &target})
+		}
+	}
+	return changes
+}

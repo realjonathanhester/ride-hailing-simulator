@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -145,6 +146,18 @@ func TestCarGoesOfflineDuringMatcherReposition(t *testing.T) {
 	assertEquals(t, last["odometer_meters"], "8880")
 	assertEquals(t, count(o.eventsWithAction(kezarCar, "reposition_arrived")), "0")
 	assertEquals(t, o.supplySummary(kezarCar)["idle_meters"], "2940")
+	// The reposition ends cleanly where the car is: the offline row is logged
+	// at the interpolated position, straight after reposition_started, with
+	// no reposition_arrived, idle or other row in between or after it.
+	var actions []string
+	for _, event := range events {
+		actions = append(actions, event["action"])
+	}
+	assertEquals(t, strings.Join(actions[len(actions)-2:], " "), "reposition_started offline")
+	assertEquals(t, last["state_after"], "offline")
+	assertEquals(t, last["lat"], "37.785006")
+	assertEquals(t, last["lng"], "-122.431025")
+	assertEquals(t, last["planned_polyline"], "")
 	found := false
 	for _, seen := range observedSupplies {
 		if seen.view.SupplyID == kezarCar {

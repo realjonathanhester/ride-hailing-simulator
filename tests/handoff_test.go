@@ -198,3 +198,30 @@ func TestOriginalPickupDeadlineDoesNotCancelAfterHandoff(t *testing.T) {
 	// Handoff at T+1190; handoff wait 120s → cancel at T+1310.
 	assertEquals(t, trip["canceled_at"], at(1310))
 }
+
+// Case 65: a rejected all-or-nothing handoff batch also rejects, and logs
+// plan_rejected for, a reposition in the same batch for a car no plan change
+// touches. Rows come in supply_id order: ferry, kezar, union.
+func TestRejectedHandoffBatchRejectsItsRepositions(t *testing.T) {
+	o := simulate(t, "handoffs_reject_batch_with_reposition", "kezar_ferry_and_union_rematch", "single_trip")
+	assertEquals(t, o.trip("kezar_stadium_to_coit_tower")["status"], "canceled")
+	for _, id := range []string{"car_at_kezar_stadium", "car_at_union_square"} {
+		assertEquals(t, count(o.eventsWithAction(id, "plan_rejected")), "12")
+	}
+	ferry := o.eventsWithAction("car_at_ferry_building", "plan_rejected")
+	assertEquals(t, count(ferry), "12")
+	for i := 0; i < 12; i++ {
+		assertEquals(t, ferry[i]["at"], at(60+10*i))
+		assertEquals(t, ferry[i]["state_after"], "idle")
+	}
+	assertEquals(t, count(o.eventsWithAction("car_at_ferry_building", "reposition_started")), "0")
+	assertEquals(t, o.supplySummary("car_at_ferry_building")["idle_meters"], "0")
+
+	var sameTick []string
+	for _, row := range o.events("") {
+		if row["at"] == at(60) {
+			sameTick = append(sameTick, row["supply_id"]+":"+row["action"])
+		}
+	}
+	assertEquals(t, strings.Join(sameTick, " "), "car_at_ferry_building:plan_rejected car_at_kezar_stadium:plan_rejected car_at_union_square:plan_rejected")
+}

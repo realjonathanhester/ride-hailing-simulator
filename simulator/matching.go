@@ -349,12 +349,7 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 			}
 		}
 		if allRejected {
-			for _, id := range s.carOrder {
-				if _, ok := proposed[id]; ok {
-					s.sync(s.cars[id])
-					s.log(s.cars[id], "plan_rejected", "", nil)
-				}
-			}
+			s.logRejectedHandoffBatch(proposed, repositions)
 			return
 		}
 	}
@@ -388,20 +383,7 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 			ready = append(ready, prepared{c, plan, planned})
 		}
 		if declinedOrFailed {
-			for _, id := range s.carOrder {
-				if _, ok := proposed[id]; ok {
-					s.sync(s.cars[id])
-					s.log(s.cars[id], "plan_rejected", "", nil)
-				}
-			}
-			// A rejected linked batch takes its repositions with it.
-			for _, id := range s.carOrder {
-				_, planned := proposed[id]
-				if _, ok := repositions[id]; ok && !planned {
-					s.sync(s.cars[id])
-					s.log(s.cars[id], "plan_rejected", "", nil)
-				}
-			}
+			s.logRejectedHandoffBatch(proposed, repositions)
 			return
 		}
 		previousOwners := map[string]string{}
@@ -494,6 +476,20 @@ func (s *Simulator) applyChanges(changes []model.PlanChange) {
 	}
 	s.reconcileAssignments(accepted, previousOwners)
 	s.applyRepositions(repositions, proposed, rejected)
+}
+
+// logRejectedHandoffBatch logs one plan_rejected row for every supply with a
+// change in a rejected all-or-nothing handoff batch, plan changes and
+// repositions alike, in supply_id order.
+func (s *Simulator) logRejectedHandoffBatch(proposed map[string][]model.Stop, repositions map[string]model.Location) {
+	for _, id := range s.carOrder {
+		_, planned := proposed[id]
+		_, repositioned := repositions[id]
+		if planned || repositioned {
+			s.sync(s.cars[id])
+			s.log(s.cars[id], "plan_rejected", "", nil)
+		}
+	}
 }
 
 // validReposition checks a matcher reposition against the car before the
