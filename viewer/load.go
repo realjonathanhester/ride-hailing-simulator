@@ -81,6 +81,15 @@ type Run struct {
 	Metadata      Row
 	Settings      map[string]any
 
+	// Label names the run in comparisons: its output directory name.
+	Label string
+	// MatcherName is the matching hook from the settings, for example "dispatch".
+	MatcherName string
+	// MatcherConfig is the matcher's settings at full default resolution when
+	// the matcher has a reader (dispatch), else the raw keys of its
+	// <matcher>_config.json. Nil when the run has no matcher config file.
+	MatcherConfig map[string]any
+
 	tripByID       map[string]Row
 	eventsBySupply map[string][]int
 	supplyByID     map[string]Row
@@ -137,6 +146,15 @@ func (r *Run) Warm() {
 	r.playbackIndex()
 }
 
+// directoryReader is a TableReader that reads from an output directory, so
+// LoadRun can label the run and read the matcher's own output files.
+type directoryReader interface {
+	OutputDirectory() string
+}
+
+// OutputDirectory implements directoryReader.
+func (r CSVTableReader) OutputDirectory() string { return r.Directory }
+
 // LoadRun reads every output table and indexes it.
 func LoadRun(reader TableReader) (*Run, error) {
 	run := &Run{}
@@ -172,6 +190,9 @@ func LoadRun(reader TableReader) (*Run, error) {
 	run.eventsBySupply = map[string][]int{}
 	for i, event := range run.Events {
 		run.eventsBySupply[event["supply_id"]] = append(run.eventsBySupply[event["supply_id"]], i)
+	}
+	if d, ok := reader.(directoryReader); ok {
+		run.loadDirectory(d.OutputDirectory())
 	}
 	run.supplyByID = map[string]Row{}
 	for _, supply := range run.SupplySummary {
