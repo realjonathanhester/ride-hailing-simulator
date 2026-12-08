@@ -503,3 +503,12 @@ Tests for `benchmarks/density_fleet_search.py` and `benchmarks/density_metrics.p
 - **Bracket and stop:** brackets up by 1.25 (rounded up) and down by 1.25, bisects to within max(2 cars, 2%), stops at 8 runs and reports `converged = false`, never probes a K twice, logs every probe, flags a supply-starved level (master too small), stops at 1 car, clamps the start to the master, takes the larger infeasible K as the lower bound, and K* is a probed K from the isotonic fit.
 - **Results:** the results row and the summary CSV have the documented columns.
 - **Metrics:** on a hand-made one-car run, full-window and steady-state utilization, empty share, kilometres per trip, trips per vehicle-hour and cars per 1,000 requests per hour equal hand-computed values.
+
+## Density study replicates, aggregation and fits
+
+Tests for `density_replicate_run.py`, `density_aggregate.py`, `density_fits.py` and `density_plots.py` are in `benchmarks/test_density_replicates.py`, run with the other Python tests. Synthetic inputs only; the fits and plots tests skip without scipy, numpy and matplotlib.
+
+- **Runner:** the plan has 20 cells (replicates 1 and up) in level order; the projection scales by the observed ratio but never below 1; all cells run in order inside the budget; the run stops before the next cell when the projection passes the budget, and before the first cell when the estimate alone is too big.
+- **Fits:** noise-free synthetic data recover the logistic midpoint and the power exponent; the extrapolation flag is set past 8x; the bootstrap is deterministic for a seed; replicates without a K\* are left out.
+- **Aggregation:** the geometric mean is the mean of logs; the noise calibration uses every replicate's probe at the fixed fleet; pooling lets a cancel that fails one small replicate pass; the pooled-bar fleet needs every larger grid point to pass; the pooled bootstrap is deterministic; level rows count reached replicates and leave out the rest; the seed and hash columns exist.
+- **Plots:** six PNG files are written, each under 120 KB.

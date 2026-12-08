@@ -1,0 +1,59 @@
+{
+ "multiple": 1.0,
+ "fixed_fleet": 318,
+ "cells": [
+  {
+   "replicate": 0,
+   "k": 318,
+   "completion": 0.996,
+   "median_wait": 214.0,
+   "p90_wait": 498.0,
+   "slack": -0.044642857142857095,
+   "binding": "median"
+  },
+  {
+   "replicate": 1,
+   "k": 318,
+   "completion": 0.999,
+   "median_wait": 160.0,
+   "p90_wait": 440.0,
+   "slack": -0.19999999999999996,
+   "binding": "p90"
+  },
+  {
+   "replicate": 2,
+   "k": 318,
+   "completion": 0.996,
+   "median_wait": 198.0,
+   "p90_wait": 455.0,
+   "slack": -0.1160714285714286,
+   "binding": "median"
+  }
+ ],
+ "spread": {
+  "completion": {
+   "min": 0.996,
+   "max": 0.999,
+   "mean": 0.997,
+   "standard_deviation": 0.001732050807568879
+  },
+  "median_wait": {
+   "min": 160.0,
+   "max": 214.0,
+   "mean": 190.66666666666666,
+   "standard_deviation": 27.736858750286295
+  },
+  "p90_wait": {
+   "min": 440.0,
+   "max": 498.0,
+   "mean": 464.3333333333333,
+   "standard_deviation": 30.105370506494907
+  },
+  "slack": {
+   "min": -0.19999999999999996,
+   "max": -0.044642857142857095,
+   "mean": -0.12023809523809521,
+   "standard_deviation": 0.07776233852268723
+  }
+ }
+}

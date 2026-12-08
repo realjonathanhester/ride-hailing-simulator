@@ -290,6 +290,7 @@ RESULT_COLUMNS = [
     "shifts_per_1000_requests_per_hour", "runs", "wall_seconds", "converged", "supply_starved", "run_cap_reached", "non_monotone",
     "binding_at_k_star", "lower_infeasible", "upper_feasible", "completion", "median_wait", "p90_wait", "note"]
 METRIC_NAMES = ["utilization", "empty_share", "kilometres_per_trip", "trips_per_vehicle_hour", "cars_per_1000_requests_per_hour"]
+EXTRA_METRIC_NAMES = ["pickup_share", "empty_kilometres_per_trip", "occupied_kilometres_per_trip"]
 RESULT_COLUMNS += [f"{window}_{name}" for window in ("full", "steady") for name in METRIC_NAMES]
 
 
