@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"encoding/csv"
+	"errors"
 	"math"
 	"math/rand"
 	"os"
@@ -371,5 +372,66 @@ func TestBatchTickSolvesThenReassignsThenRepositions(t *testing.T) {
 	in, router := input(model.TriggerSupplyOnline)
 	if changes := initMatcher(t, config, in).Match(in); len(changes) != 0 || router.calls() != 0 {
 		t.Fatalf("supply_online with batching on: %+v and %d router calls, want none", changes, router.calls())
+	}
+}
+
+// A request that arrives between ticks, long after the first trip is over
+// and with no deadline, must still be assigned on the next tick. Before the
+// core fix, batch ticks stopped once only ticks were left in the queue and
+// the late request stayed `requested` forever.
+func TestBatchAssignmentAssignsARequestThatArrivesBetweenTicks(t *testing.T) {
+	output := t.TempDir()
+	_, err := runner.RunFiles(filepath.Join("testdata", "smoke", "batch_settings.toml"), runner.Paths{
+		Requests: filepath.Join("testdata", "smoke", "requests_late_request.csv"), Supply: filepath.Join("testdata", "smoke", "supply.csv"), OutputDirectory: output,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(filepath.Join(output, runner.TripsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	rows, err := csv.NewReader(file).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	column := map[string]int{}
+	for i, name := range rows[0] {
+		column[name] = i
+	}
+	found := false
+	for _, row := range rows[1:] {
+		if row[0] != "late_request" {
+			continue
+		}
+		found = true
+		if row[column["status"]] != "completed" || row[column["first_assigned_at"]] != "1767275670" {
+			t.Errorf("late_request: status %s, first_assigned_at %q; want completed, assigned at the next tick 1767275670", row[column["status"]], row[column["first_assigned_at"]])
+		}
+	}
+	if !found {
+		t.Fatal("no late_request row in trips.csv")
+	}
+}
+
+// Match can't return an error, so a gating-loop failure is recorded and
+// reported by Summary, which makes the runner fail the run. The tick assigns
+// nothing and doesn't panic.
+func TestBatchAssignmentReportsAGatingFailureThroughSummary(t *testing.T) {
+	original := runGatedAssignment
+	runGatedAssignment = func(rows, columns int, edges []*batchEdge, settle func(*batchEdge), maxSolves int) ([]int, int, error) {
+		return nil, maxSolves, errors.New("dispatch: batch assignment still had unsettled chosen edges after 3 solves (cap 3)")
+	}
+	defer func() { runGatedAssignment = original }()
+
+	points := []model.Location{paintedLadies, unionSquare, coitTower, ferryBuilding}
+	in := competingRequestsInput(newFakeRouter(t).straightLine(points...), model.TriggerBatchTick)
+	m := initMatcher(t, batchExact, in)
+	if changes := m.Match(in); len(changes) != 0 {
+		t.Fatalf("a failed solve assigned requests: %+v", changes)
+	}
+	if _, err := m.Summary(); err == nil || !strings.Contains(err.Error(), "unsettled chosen edges") {
+		t.Fatalf("Summary error = %v, want the gating-loop failure", err)
 	}
 }

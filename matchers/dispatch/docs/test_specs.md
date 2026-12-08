@@ -235,6 +235,12 @@ The solver and gating cases are the stated exception to the no-internals rule: t
 #### `batch_assignment_smoke_assigns_on_ticks`
 - The smoke fixture with `batch_settings.toml`. The first request (at the first `requested_at`) is first assigned at the first tick, 10 s later. The second request arrives on a tick and is assigned at that tick. Both complete, and `batch_ticks.csv` is written.
 
+#### `batch_assignment_assigns_a_request_that_arrives_between_ticks`
+- The smoke fixture with `batch_settings.toml` (10 s ticks) and `requests_late_request.csv`: the first request, plus `late_request` 50,003 s after it, with no deadlines and cars that never go offline. `late_request` is completed and first assigned at the next tick, 1767275670 (7 s after it arrives). Before the core fix in `hasLiveWork`, the ticks stopped once only ticks were left and the late request stayed `requested`.
+
+#### `batch_assignment_reports_a_gating_failure_through_summary`
+- With the gating loop replaced by one that returns the solve-cap error, a batch tick assigns nothing, doesn't panic, and `Summary` returns that error, so the runner fails the run.
+
 Byte-identity with batching off is checked outside `go test`, against the 30 saved baseline runs (see the PR).
 
 ### Smoke test (`smoke_test.go`)

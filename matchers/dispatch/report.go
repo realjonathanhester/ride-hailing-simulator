@@ -79,6 +79,9 @@ func (m *Matcher) Summary() (model.MatcherSummary, error) {
 	if !m.configured {
 		m.setup(DefaultConfig())
 	}
+	if m.batch.failure != nil {
+		return model.MatcherSummary{}, m.batch.failure
+	}
 	ledger, rep := m.router.ledger, m.report
 	fields := map[string]string{
 		"matcher":                      Name,
