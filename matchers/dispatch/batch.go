@@ -25,6 +25,8 @@ type batchTickRow struct {
 // batchReport accumulates batch ticks over the run.
 type batchReport struct {
 	rows []batchTickRow
+	// failure is the first gating-loop error, reported by Summary.
+	failure error
 }
 
 // batchRow is one request's working state in a batch solve.
@@ -38,6 +40,9 @@ type batchRow struct {
 	haveOpen     bool
 	ledger       Ledger // routing spent on this request's edges
 }
+
+// runGatedAssignment is gatedAssignment; tests replace it to force a failure.
+var runGatedAssignment = gatedAssignment
 
 // assignBatch assigns the open requests jointly: one min-cost assignment of
 // requests to cars over the generated and pruned candidates, under the
@@ -83,10 +88,13 @@ func (cy *cycle) assignBatch(open []model.RequestView) {
 
 	before := m.router.ledger
 	settle := func(e *batchEdge) { cy.settleBatchEdge(rows[e.Row], e) }
-	assigned, solves, err := gatedAssignment(len(rows), len(cars), edges, settle, len(edges)+1)
+	assigned, solves, err := runGatedAssignment(len(rows), len(cars), edges, settle, len(edges)+1)
 	if err != nil {
-		// Unreachable: every round settles at least one edge.
-		panic(err)
+		// Unreachable while every round settles at least one edge. Match
+		// can't return an error, so record it and assign nothing on this
+		// tick; Summary reports it, and the runner fails the run.
+		m.batch.failure = err
+		return
 	}
 
 	tick := batchTickRow{decidedAt: cy.in.Now, requests: len(rows), cars: len(cars), edges: len(edges), solves: solves,

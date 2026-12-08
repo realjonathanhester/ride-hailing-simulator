@@ -429,6 +429,18 @@ func (s *Simulator) hasLiveWork() bool {
 			return true
 		}
 	}
+	// A request that arrived between ticks and is still unassigned, with no
+	// deadline and no other events, can only be assigned on a later tick.
+	// Ticks keep going for it while a car is online to take it; without an
+	// online car nothing can serve it, so ticks alone don't keep the run going.
+	if s.allRequestsResolved() {
+		return false
+	}
+	for _, c := range s.cars {
+		if c.online && !c.offline {
+			return true
+		}
+	}
 	return false
 }
 
