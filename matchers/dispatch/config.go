@@ -69,7 +69,22 @@ type Config struct {
 	// and are assigned jointly at each tick. Left out of the canonical JSON,
 	// and so of the config hash, while false.
 	BatchAssignmentEnabled bool `toml:"batch_assignment_enabled" json:"-"`
+
+	// Reassignment mode (docs/spec.md, Reassignment mode). Only matters when the
+	// core setting reassignment_enabled is true. "re_decide_all" (default)
+	// re-decides every assigned request against all candidates on supply_online
+	// and batch_tick. "new_car_only" re-decides assigned requests on
+	// supply_online against the car that just came online only; batch_tick is
+	// unchanged. Left out of the canonical JSON, and so of the config hash,
+	// while it is the default.
+	ReassignmentMode string `toml:"reassignment_mode" json:"-"`
 }
+
+// Reassignment modes.
+const (
+	ReassignmentReDecideAll = "re_decide_all"
+	ReassignmentNewCarOnly  = "new_car_only"
+)
 
 // repositionJSON is the reposition part of the canonical JSON, written only
 // when repositioning is on.
@@ -91,7 +106,8 @@ type configFields Config
 
 // MarshalJSON writes the config fields in order, then the reposition
 // fields only when repositioning is on, then batch_assignment_enabled only
-// when batch assignment is on.
+// when batch assignment is on, then reassignment_mode only when it is not
+// the default.
 func (c Config) MarshalJSON() ([]byte, error) {
 	out, err := json.Marshal(configFields(c))
 	if err != nil {
@@ -111,6 +127,13 @@ func (c Config) MarshalJSON() ([]byte, error) {
 	}
 	if c.BatchAssignmentEnabled {
 		appendObject([]byte(`{"batch_assignment_enabled":true}`))
+	}
+	if c.ReassignmentMode != "" && c.ReassignmentMode != ReassignmentReDecideAll {
+		extra, err := json.Marshal(map[string]string{"reassignment_mode": c.ReassignmentMode})
+		if err != nil {
+			return nil, err
+		}
+		appendObject(extra)
 	}
 	return out, nil
 }
@@ -143,6 +166,7 @@ func DefaultConfig() Config {
 		RiderValuePerHour:                  20,
 		DriverCostPerHour:                  6,
 		ReassignmentHysteresisDollars:      0.50,
+		ReassignmentMode:                   ReassignmentReDecideAll,
 		Fidelity:                           "high",
 		RoutingCallCost:                    0.001,
 		RoutingRequestCost:                 0,
@@ -208,6 +232,8 @@ func parseConfig(data []byte) (Config, error) {
 	switch {
 	case c.CostModel != "two_rate":
 		return Config{}, fmt.Errorf("dispatch config: cost_model %q is not implemented (two_rate only)", c.CostModel)
+	case c.ReassignmentMode != ReassignmentReDecideAll && c.ReassignmentMode != ReassignmentNewCarOnly:
+		return Config{}, fmt.Errorf("dispatch config: reassignment_mode must be re_decide_all or new_car_only, got %q", c.ReassignmentMode)
 	case c.CacheScope != "run" && c.CacheScope != "cycle":
 		return Config{}, fmt.Errorf("dispatch config: cache_scope must be run or cycle, got %q", c.CacheScope)
 	case c.RiderValuePerHour < 0 || c.DriverCostPerHour < 0 || c.ReassignmentHysteresisDollars < 0 ||

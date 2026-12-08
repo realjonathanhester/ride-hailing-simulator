@@ -75,6 +75,9 @@ type cycle struct {
 	carGrid          *grid
 	availabilityGrid *grid
 	requestGrid      *grid
+	// reassignOnlyCar, when set, limits the candidates of an already assigned
+	// request to this one car (new_car_only on supply_online).
+	reassignOnlyCar string
 }
 
 // Match implements model.Matcher. One call is one cycle: observe, select
@@ -118,13 +121,24 @@ func (m *Matcher) Match(in model.MatchInput) []model.PlanChange {
 	}
 	order(open)
 	order(assigned)
+	// new_car_only: on supply_online an assigned request is only compared with
+	// the car that just came online. An empty TriggerSupplyID (a core that does
+	// not set it) falls back to re-deciding against every car.
+	newCarOnly := reassign && in.Trigger == model.TriggerSupplyOnline && m.config.ReassignmentMode == ReassignmentNewCarOnly && in.TriggerSupplyID != ""
 	if m.config.BatchAssignmentEnabled {
 		cy.assignBatch(open)
 		open = nil
 	}
-	for _, r := range append(open, assigned...) {
+	for _, r := range open {
 		cy.decide(r)
 	}
+	if newCarOnly {
+		cy.reassignOnlyCar = in.TriggerSupplyID
+	}
+	for _, r := range assigned {
+		cy.decide(r)
+	}
+	cy.reassignOnlyCar = ""
 	var changes []model.PlanChange
 	for _, s := range cy.supplies {
 		if !equalPlans(cy.work[s.SupplyID], cy.original[s.SupplyID]) {
@@ -189,8 +203,21 @@ func (cy *cycle) decide(r model.RequestView) {
 		}
 	}
 	before := m.router.ledger
-	context := m.supply.Context(r.Origin, cy.in.Now)
-	candidates := cy.generate(r, current)
+	var context SupplyContext
+	var candidates []*Candidate
+	if current != "" && cy.reassignOnlyCar != "" {
+		// new_car_only: with no candidate besides the current car nothing can
+		// change (the request stays, which is not a decision), so skip the
+		// supply context, which is the expensive part.
+		candidates = cy.generate(r, current)
+		if len(candidates) == 0 || (len(candidates) == 1 && candidates[0].current) {
+			return
+		}
+		context = m.supply.Context(r.Origin, cy.in.Now)
+	} else {
+		context = m.supply.Context(r.Origin, cy.in.Now)
+		candidates = cy.generate(r, current)
+	}
 	kept := cy.prune(r, candidates, context)
 	cy.evaluate(r, kept, context)
 	chosen := cy.choose(r, kept)
