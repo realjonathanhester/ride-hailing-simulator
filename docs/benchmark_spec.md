@@ -68,6 +68,18 @@ The sampling method above clips every shift to the scenario window plus a lead a
 - **Rider outcomes.** With the dispatch matcher, edge-only ramped supply gives a byte-identical `trips.csv` on all six tune and hold sets. A matcher that reads a car's offline time can change a decision near the end of the window.
 - **Steady-state window.** For reporting, `benchmarks/steady_state_metrics.py` computes metrics offline over [first request + 20 min, last request] next to the full-run numbers. It never feeds back into the simulator.
 
+## Density ladder (research tool)
+
+`benchmarks/build_density_ladder.py` generates request-density levels for the supply-efficiency-versus-density study. It is a research-layer tool: it changes no core code, no committed set and no baseline, and its output is not committed.
+
+- **Fixed window and area.** The 18:00 to 20:00 local window and the Austin metro box of `austin_weekday_10k/build.py`. Density varies only through the request rate: multiple `m` means `m` x 1,000 requests (500 requests per hour at 1x). Default multiples are 1/8, 1/4, 1/2, 1, 2, 4, 8, 16, 32. The pool is every weekday trip of the 10k builder's pool inside the window (91,097 trips), so 64x is the practical ceiling.
+- **Pool code is shared.** The builder imports `load`, `shifts` and `weekday_pool` from `austin_weekday_10k/build.py` (`weekday_pool` was split out of `main` with no change to its output).
+- **Nested requests.** Each window trip gets a seeded random key (stream: seed, replicate); level `m` takes the lowest `m` x 1,000. Levels are supersets of lower levels. Replicate 0 puts the committed `peak_under_tune` requests first, so multiple 1 reproduces that file byte for byte, lower multiples thin it, and higher ones add trips from the rest of the pool. Replicates 1 and up are fresh independent draws.
+- **Supply master.** Every real shift in the pool that overlaps the window gets a seeded key `u`; a shift is in the master when `u < supply_multiple x requests / window pool trips` (default supply multiple 2). In expectation that is the Horvitz-Thompson rate of the 10k builder at twice the source cars-per-request ratio (0.58 in this pool; `peak_under_tune` uses 0.3), it nests across levels, and it copies nothing. Shifts are clipped to [window start - 15 min, window end + 60 min] as in `build_osrm_sets.py`. `fleet_order.csv` gives a second seeded key's order so a later search can take the first K cars.
+- **Ramped fleet.** `supply_ramped.csv` and `ramp_stats.json` come from calling `ramp_supply()` (seed = build seed + replicate). The fleet search should call it on the subset it picks.
+- **Density measures** in `build_stats.json`: the multiple, requests per hour, and requests per square kilometre per hour over one fixed area: the 2 km x 2 km cells holding an origin or destination of any window pool trip (about 2,090 square kilometres), computed once from the pool, not from each sample.
+- **Deterministic.** The same raw files, seed and arguments give byte-identical files.
+
 ## Licensing and provenance
 
 - The source must allow redistribution of derived data. Record the license and where it was confirmed; if the original page is gone, cite a mirror that states it.

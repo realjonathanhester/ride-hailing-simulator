@@ -1,0 +1,2 @@
+request_id,requested_at,origin_lat,origin_lng,destination_lat,destination_lng,num_requested_seats,max_request_to_assignment_seconds,max_request_to_pickup_seconds
+party_of_six,1767225660,37.767263,-122.456743,37.802395,-122.405822,6,,

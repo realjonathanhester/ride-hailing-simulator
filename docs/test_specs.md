@@ -11,6 +11,7 @@ All tests are component tests, as required in [spec.md](spec.md#testing). Each t
 - [How expected values are derived](#how-expected-values-are-derived)
 - [Test cases](#test-cases)
 - [Ramped supply](#ramped-supply)
+- [Density ladder](#density-ladder)
 
 ## Fixture layout
 
@@ -479,3 +480,15 @@ Tests for `benchmarks/ramp_supply.py` and `benchmarks/steady_state_metrics.py` (
 - **Committed files:** each of the six sets' `supply_ramped.csv` and `ramp_stats.json` regenerate byte for byte from their recorded seed.
 - **Steady-state tool:** on a one-car hand-made run, the full-window numbers equal the run summary, a window counts car time and distance inside it and the request cohort, and the default window starts after the warm-up and ends at the last request.
 - **Rider outcomes (simulator):** on `peak_under_tune` with the dispatch matcher (immediate, repositioning off, straight-line), the ramped run's `trips.csv` is byte-identical to the canonical run's, utilization is higher, and `steady_state_metrics.py --verify` reproduces both runs' own utilization and empty share.
+
+## Density ladder
+
+Tests for `benchmarks/build_density_ladder.py` (see [benchmark_spec.md](benchmark_spec.md#density-ladder-research-tool)) are in `benchmarks/test_build_density_ladder.py`, run by `go test ./tests` with the other Python tests. They use a small synthetic pool and skip without pandas; the anchor test needs the raw RideAustin files (`/workspace/data/rideaustin`, or `RIDEAUSTIN_RAW`) and skips without them.
+
+- **Nesting:** for each replicate, the requests of each multiple contain those of every lower multiple, and so does the supply master.
+- **No duplicate ids:** `request_id` and `supply_id` are unique in every level; request counts are `multiple x base requests`.
+- **Anchor:** replicate 0 at multiple 1 is exactly the anchor ids, lower multiples thin it, higher multiples keep all of it; fresh replicates differ. With the raw data, multiple 1 replicate 0 `requests.csv` equals `benchmarks/peak_under_tune/requests.csv` byte for byte.
+- **Deterministic:** the same seed gives byte-identical files; another seed gives different requests.
+- **Supply:** clipped to the window plus lead and finish buffer, about twice the source cars-per-request ratio, `fleet_order.csv` is a permutation of the master with ranks 0 to N-1.
+- **Ramp reuse:** the module's `ramp_supply` is `ramp_supply.ramp_supply`, and `supply_ramped.csv` equals a direct call with seed = build seed + replicate.
+- **Errors and measures:** more requests than the pool, or an anchor id outside it, raise; requests per hour and per square kilometre per hour; the fixed-grid area.

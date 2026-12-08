@@ -76,3 +76,20 @@ requests made inside it. Nothing is fed back to the simulator. `--verify` checks
 full-run numbers equal `run_summary.csv`.
 
 Tests: `python3 -m unittest discover -s benchmarks -p 'test_*.py'` (also run by `go test ./tests`).
+
+## Density ladder (research tool, not a benchmark set)
+
+`build_density_ladder.py` builds demand-density levels for the supply-efficiency-versus-density study
+(multiples 1/8 to 32 of `peak_under_tune`'s 500 requests per hour) from the raw RideAustin files, which are not in the
+repo. Output is never committed. Each level folder holds `requests.csv`, a `supply.csv` master (about twice
+the source cars-per-request ratio), `fleet_order.csv` (the seeded order for a later nested fleet-size search),
+`supply_ramped.csv` and `ramp_stats.json` (written by `ramp_supply()`), and `build_stats.json`. Levels are nested
+(each contains the one below it) and replicate 0 at multiple 1 is byte-identical to `peak_under_tune/requests.csv`.
+
+```
+python3 benchmarks/build_density_ladder.py --raw /workspace/data/rideaustin --out /workspace/density/ladder \
+    --multiples 0.125 1 32 --replicates 0
+```
+
+Needs `pandas`. Method and flags: [docs/benchmark_spec.md](../docs/benchmark_spec.md#density-ladder-research-tool).
+
