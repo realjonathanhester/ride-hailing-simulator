@@ -105,6 +105,9 @@ const labelOverrides = {
 const wordOverrides = { eta: "ETA", p90: "P90", id: "ID", sha256: "SHA-256", a: "A", b: "B" };
 function label(key) {
   if (labelOverrides[key]) return labelOverrides[key];
+  // Matcher settings are prefixed with the matcher name, as in dispatch.reposition_enabled.
+  const dot = String(key).indexOf(".");
+  if (dot > 0) return `${label(key.slice(0, dot))}: ${label(key.slice(dot + 1))}`;
   let words = String(key).split("_");
   const stat = ["mean", "median", "p90", "max"].includes(words[words.length - 1]) ? words.pop() : "";
   const unit = { seconds: "(s)", meters: "(m)" }[words[words.length - 1]] || "";
@@ -113,6 +116,18 @@ function label(key) {
   if (unit) words.push(unit);
   return words.map(w => wordOverrides[w] || (w.charAt(0).toUpperCase() + w.slice(1))).join(" ").replace(" At ", " at ");
 }
+// runName is a run's label in comparisons: its output directory name, or
+// "A"/"B" when the viewer does not know it.
+function runName(side) {
+  const name = side === "a" ? config.label_a : config.label_b;
+  return name ? `${side.toUpperCase()}: ${name}` : side.toUpperCase();
+}
+// runHeading is "A: <label> (baseline)" or "B: <label> (candidate)".
+function runHeading(side) {
+  const role = side === "a" ? "baseline" : "candidate";
+  return `${runName(side)} (${role})`;
+}
+
 const labelHTML = key => `<span title="${escapeHTML(key)}">${escapeHTML(label(key))}</span>`;
 
 // Pie chart drawn with a CSS conic-gradient; percent in the legend and on hover.
@@ -424,13 +439,13 @@ function fit(map) { if (map && !map.__bounds.isEmpty()) map.fitBounds(map.__boun
 async function pagedTable(container, endpoint, columns, renderCell, params) {
   params = { page: 1, ...params };
   async function load() {
-    const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v !== undefined));
+    const query = new URLSearchParams(Object.entries(params).filter(([k, v]) => k !== "headers" && v !== "" && v !== undefined));
     const data = await api(`${endpoint}?${query}`);
     const pages = Math.max(1, Math.ceil(data.total / data.page_size));
     container.innerHTML = `<div class="pager">${data.total} rows · page ${data.page}/${pages}
       <button ${data.page <= 1 ? "disabled" : ""} data-page="${data.page - 1}">Prev</button>
       <button ${data.page >= pages ? "disabled" : ""} data-page="${data.page + 1}">Next</button></div>
-      <table><tr>${columns.map(c => `<th class="sortable" data-sort="${c}" title="${c}">${escapeHTML(label(c))}${params.sort === c ? (params.order === "desc" ? " ▼" : " ▲") : ""}</th>`).join("")}</tr>
+      <table><tr>${columns.map(c => `<th class="sortable" data-sort="${c}" title="${c}">${escapeHTML((params.headers || {})[c] || label(c))}${params.sort === c ? (params.order === "desc" ? " ▼" : " ▲") : ""}</th>`).join("")}</tr>
       ${data.rows.map(row => `<tr>${columns.map(c => renderCell(row, c)).join("")}</tr>`).join("")}</table>`;
     container.querySelectorAll("button[data-page]").forEach(b => b.onclick = () => { params.page = Number(b.dataset.page); load(); });
     container.querySelectorAll("th[data-sort]").forEach(th => th.onclick = () => {
@@ -610,32 +625,33 @@ async function compareView() {
     ${c.paired ? '<div class="banner ok"><strong>Paired:</strong> identical requests and supply</div>'
       : '<div class="banner bad"><strong>Not paired:</strong> requests or supply differ, so per-trip comparison is off.</div>'}
     ${c.version_mismatch ? `<div class="banner warn">simulator_version differs: ${escapeHTML(c.metadata_a.simulator_version)} vs ${escapeHTML(c.metadata_b.simulator_version)}</div>` : ""}
-    ${c.settings_differ ? `<h2>Settings Diff</h2><table><tr><th>Setting</th><th>A</th><th>B</th></tr>${c.settings_diff.map(d =>
+    ${c.settings_differ ? `<h2>Settings Diff</h2><table><tr><th>Setting</th><th>${escapeHTML(runName("a"))}</th><th>${escapeHTML(runName("b"))}</th></tr>${c.settings_diff.map(d =>
       `<tr><td>${labelHTML(d.name)}</td><td>${escapeHTML(d.a)}</td><td>${escapeHTML(d.b)}</td></tr>`).join("")}</table>` : "<p>Settings are identical.</p>"}
-    <h2>Aggregate metrics</h2><table><tr><th>Metric</th><th>A</th><th>B</th><th>Delta</th><th>Percent Delta</th></tr>${c.metrics.map(m =>
+    <h2>Aggregate metrics</h2><table><tr><th>Metric</th><th>${escapeHTML(runName("a"))}</th><th>${escapeHTML(runName("b"))}</th><th>Delta</th><th>Percent Delta</th></tr>${c.metrics.map(m =>
       `<tr><td><a href="${m.definition_url}" target="_blank" title="${escapeHTML(m.name)}: see definition">${escapeHTML(label(m.name))}</a></td><td class="number">${fmt(m.a)}</td><td class="number">${fmt(m.b)}</td>
        <td class="number ${verdictClass(m.verdict)}">${fmt(m.delta)}</td><td class="number ${verdictClass(m.verdict)}">${m.percent_delta === null ? "n/a" : m.percent_delta.toFixed(1) + "%"}</td></tr>`).join("")}</table>
-    <h2>Distributions <small>(A blue, B orange)</small></h2><div class="grid">${Object.entries(c.distributions).map(([name, d]) =>
+    <h2>Distributions <small>(${escapeHTML(runName("a"))} blue, ${escapeHTML(runName("b"))} orange)</small></h2><div class="grid">${Object.entries(c.distributions).map(([name, d]) =>
       `<section><strong>${labelHTML(name)}</strong>${histogramHTML(d.a, d.b)}</section>`).join("")}</div>
-    <h2>Ridepool Type Breakdown</h2><div class="side-by-side"><section><strong>A (baseline)</strong>${ridepoolBreakdownTable(c.ridepool_types.a)}</section>
-      <section><strong>B (candidate)</strong>${ridepoolBreakdownTable(c.ridepool_types.b, { linked: false })}</section></div>
-    <h2>Fleet</h2><table><tr><th>Car</th><th>Utilization A</th><th>B</th><th>Delta</th><th>Total (m) A</th><th>B</th><th>Delta</th></tr>${c.fleet.map(f =>
+    <h2>Ridepool Type Breakdown</h2><div class="side-by-side"><section><strong>${escapeHTML(runHeading("a"))}</strong>${ridepoolBreakdownTable(c.ridepool_types.a)}</section>
+      <section><strong>${escapeHTML(runHeading("b"))}</strong>${ridepoolBreakdownTable(c.ridepool_types.b, { linked: false })}</section></div>
+    <h2>Fleet</h2><table><tr><th>Car</th><th>Utilization ${escapeHTML(runName("a"))}</th><th>${escapeHTML(runName("b"))}</th><th>Delta</th><th>Total (m) ${escapeHTML(runName("a"))}</th><th>${escapeHTML(runName("b"))}</th><th>Delta</th></tr>${c.fleet.map(f =>
       `<tr><td>${supplyLink(f.supply_id)}</td><td class="number">${fmt(f.utilization_a)}</td><td class="number">${fmt(f.utilization_b)}</td><td class="number">${fmt(f.utilization_delta)}</td>
        <td class="number">${fmt(f.total_meters_a)}</td><td class="number">${fmt(f.total_meters_b)}</td><td class="number">${fmt(f.total_meters_delta)}</td></tr>`).join("")}</table>
     ${c.paired ? `<h2>Paired trips</h2><label><input type="checkbox" id="changed"> only trips whose status changed</label><div id="paired"></div>` : ""}`;
   if (!c.paired) return;
   const columns = ["request_id", "status_a", "status_b", "wait_seconds_delta", "trip_distance_meters_delta", "detour_ratio_delta"];
   const render = (row, column) => column === "request_id" ? `<td><a href="${row.link}">${escapeHTML(row.request_id)}</a></td>` : `<td class="number">${fmt(row[column])}</td>`;
+  const headers = { status_a: `Status ${runName("a")}`, status_b: `Status ${runName("b")}` };
   const load = () => pagedTable(document.getElementById("paired"), "/api/compare/trips", columns, render,
-    { status_changed: document.getElementById("changed").checked ? "true" : "" });
+    { status_changed: document.getElementById("changed").checked ? "true" : "", headers });
   document.getElementById("changed").onchange = load;
   await load();
 }
 
 async function compareTripView(id) {
   const v = await api(`/api/compare/trips/${encodeURIComponent(id)}`);
-  app.innerHTML = `<div class="side-by-side"><section><h2>A (baseline)</h2>${tripSection(v.a, "map-a")}</section>
-    <section><h2>B (candidate)</h2>${tripSection(v.b, "map-b")}</section></div>`;
+  app.innerHTML = `<div class="side-by-side"><section><h2>${escapeHTML(runHeading("a"))}</h2>${tripSection(v.a, "map-a")}</section>
+    <section><h2>${escapeHTML(runHeading("b"))}</h2>${tripSection(v.b, "map-b")}</section></div>`;
   // The two maps are independent: each one pans and zooms on its own. (They used to
   // copy each other's center and zoom on bounds_changed. That event fires after the
   // fact, so each copy triggered the other map's event and pulled a dragged map back.)
@@ -703,7 +719,7 @@ async function playbackView(query) {
       ${[1, 10, 60, 300].map(s => `<button class="pb-speed" data-speed="${s}">${s}x</button>`).join("")}
       <input id="pb-slider" type="range" min="${start}" max="${end}" step="1" value="${now}">
       <form id="pb-jump"><input id="pb-jump-input" placeholder="T+600, 17:30 or 2026-01-07 17:30" title="A T+ offset, an epoch, or a local time (HH:MM[:SS], optionally with YYYY-MM-DD) in ${escapeHTML(displayTimezone())}" size="26"><button>Go</button></form>
-      ${config.compare_enabled ? `<label>Run <select id="pb-run"><option value="a">A</option><option value="b">B</option></select></label>` : ""}
+      ${config.compare_enabled ? `<label>Run <select id="pb-run"><option value="a">${escapeHTML(runHeading("a"))}</option><option value="b">${escapeHTML(runHeading("b"))}</option></select></label>` : ""}
     </div>
     <div class="playback-decisions">
       <button id="pb-prev" title="Jump to the previous matching decision">&#9664; Previous decision</button>

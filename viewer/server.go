@@ -123,12 +123,21 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page)
 }
 
+// compareLabel is the comparison run's label, or empty without -compare.
+func (s *Server) compareLabel() string {
+	if s.config.Compare == nil {
+		return ""
+	}
+	return s.config.Compare.Label
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"google_maps_api_key": s.config.GoogleMapsAPIKey, "google_maps_map_id": s.config.GoogleMapsMapID,
 		"maps_enabled": s.config.GoogleMapsAPIKey != "", "compare_enabled": s.config.Compare != nil,
 		"simulation_start_at": s.config.Run.startAt(), "page_size": DefaultPageSize,
 		"timezone": s.config.Timezone, "timezone_source": timezoneSource(s.config),
+		"label_a": s.config.Run.Label, "label_b": s.compareLabel(),
 	})
 }
 
