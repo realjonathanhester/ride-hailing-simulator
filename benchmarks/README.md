@@ -208,3 +208,6 @@ reassignment-on K* for comparison). See that folder's NOTES.md.
 `insights_density_osrm_spot_checks.py` does the same for the real-road spot-checks of `density_osrm_check.py`
 (`reports/insights_data/density_osrm_spot_checks/`), and `insights_density_ladder.py --name density_synthetic_city --old ...` writes the
 synthetic city's tables (`reports/insights_data/density_synthetic_city/`).
+
+`insights_batching_window.py` writes the batching-window sweep of `batching_window_sweep.py` (rerun with reassignment off) as tidy CSVs under
+`reports/insights_data/batching_window/`, with provenance columns, the change from 0 s and the reassignment-on comparison.
