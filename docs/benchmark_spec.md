@@ -80,6 +80,16 @@ The sampling method above clips every shift to the scenario window plus a lead a
 - **Density measures** in `build_stats.json`: the multiple, requests per hour, and requests per square kilometre per hour over one fixed area: the 2 km x 2 km cells holding an origin or destination of any window pool trip (about 2,090 square kilometres), computed once from the pool, not from each sample.
 - **Deterministic.** The same raw files, seed and arguments give byte-identical files.
 
+## Density ladder fleet search
+
+`benchmarks/density_fleet_search.py` and `benchmarks/density_metrics.py` size the fleet at each ladder level. Research layer: no core, matcher or committed set changes; straight-line routing only; generated data is not committed (only `benchmarks/density_ladder_results.csv`).
+
+- **The bar.** The full-window numbers of `peak_under_tune` with the dispatch defaults and the dispatch `simple` driver behavior (`benchmarks/density_study_settings.toml`): completion at least 99.5%, median wait at most 224 s, p90 wait at most 550 s. Slack `s(K) = max(p90/550 - 1, median/224 - 1, (0.995 - completion)/0.005)`; `s <= 0` is feasible, and the largest term is the binding constraint. Matcher settings are not retuned per level.
+- **Nested fleet scaler.** `first_k_fleet(level_dir, k, out_dir)` takes the first K cars by `fleet_order.csv` (so the K cars are inside the K+1 cars), writes them as `supply.csv`, and calls `ramp_supply()` on those K cars (the level's recorded ramp seed) to write `supply_ramped.csv`. Runs use the ramped file.
+- **Search.** Start at K0 (default: the previous level's K per request times this level's requests, 0.3 per request at the first level). Run it; multiply (or divide) K by 1.25 until one infeasible and one feasible K are known; then bisect on whole cars until the bracket is within max(2 cars, 2% of K). At most 8 runs per level. With a feasible probe below an infeasible one the larger infeasible K is the lower bound and the cell is flagged `non_monotone`. K* is the smallest probed K where the isotonic (non-increasing in K) fit of the slack is at or below 0. K* above the master, or no feasible probe, is flagged `supply_starved`. A level that used all 8 runs without closing the bracket has `converged = false`, and its K* is the smallest feasible K probed (an upper bound).
+- **Probe log.** Every probe is one JSON line in `probes.jsonl`: level, K, outcome, wall seconds, and the sha256 of the settings file, requests, K-car ramped supply, supply master, fleet order and binary, plus the run's own `settings_sha256`, `requests_sha256` and `supply_sha256` from `run_metadata.csv`.
+- **Metrics at K*.** Full window: whole run for utilization, empty share, kilometres per trip and trips per vehicle-hour (equal to `run_summary.csv` and `supply_summary.csv`); cars per 1,000 requests per hour is the mean number of cars online during the level's demand window divided by (requests per hour / 1,000). Steady-state window: first request + 20 min to the last request, as in `steady_state_metrics.py`; car time and metres inside it, trips counted by dropoff inside it, requests per hour counted by request time inside it.
+
 ## Licensing and provenance
 
 - The source must allow redistribution of derived data. Record the license and where it was confirmed; if the original page is gone, cite a mirror that states it.

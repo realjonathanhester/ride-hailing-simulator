@@ -93,3 +93,22 @@ python3 benchmarks/build_density_ladder.py --raw /workspace/data/rideaustin --ou
 
 Needs `pandas`. Method and flags: [docs/benchmark_spec.md](../docs/benchmark_spec.md#density-ladder-research-tool).
 
+## Density ladder fleet search (research tool)
+
+For each ladder level, `density_fleet_search.py` finds the smallest fleet that meets the service bar on straight-line
+routing with the dispatch defaults (`density_study_settings.toml`, a byte copy of the baseline `dispatch_simple.toml`):
+completion at least 99.5%, median wait at most 224 s, p90 wait at most 550 s (the full-window numbers of
+`peak_under_tune`). The fleet is the first K cars of the level's `fleet_order.csv` (nested), re-ramped with
+`ramp_supply()`; the search brackets by 1.25 and bisects to within max(2 cars, 2%), at most 8 runs per level, and logs
+every probe (with settings, requests, supply and binary hashes) to `probes.jsonl`. `density_metrics.py` then computes
+utilization, empty share, kilometres per trip, trips per vehicle-hour and cars per 1,000 requests per hour at that fleet,
+over the full window and a steady-state window. The committed results are in `density_ladder_results.csv`
+(replicate 0, straight-line, 8 m/s); the generated level data and probe outputs are not committed.
+
+```
+python3 benchmarks/density_fleet_search.py --binary rhs --ladder LADDER_DIR --work WORK_DIR \
+    --multiples 1 2 4 8 --initial-cars-per-request 0.3 --csv density_ladder_results.csv
+```
+
+Details: [docs/benchmark_spec.md](../docs/benchmark_spec.md#density-ladder-fleet-search).
+

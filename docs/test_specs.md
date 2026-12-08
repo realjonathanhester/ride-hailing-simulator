@@ -12,6 +12,7 @@ All tests are component tests, as required in [spec.md](spec.md#testing). Each t
 - [Test cases](#test-cases)
 - [Ramped supply](#ramped-supply)
 - [Density ladder](#density-ladder)
+- [Density ladder fleet search](#density-ladder-fleet-search)
 
 ## Fixture layout
 
@@ -492,3 +493,13 @@ Tests for `benchmarks/build_density_ladder.py` (see [benchmark_spec.md](benchmar
 - **Supply:** clipped to the window plus lead and finish buffer, about twice the source cars-per-request ratio, `fleet_order.csv` is a permutation of the master with ranks 0 to N-1.
 - **Ramp reuse:** the module's `ramp_supply` is `ramp_supply.ramp_supply`, and `supply_ramped.csv` equals a direct call with seed = build seed + replicate.
 - **Errors and measures:** more requests than the pool, or an anchor id outside it, raise; requests per hour and per square kilometre per hour; the fixed-grid area.
+
+## Density ladder fleet search
+
+Tests for `benchmarks/density_fleet_search.py` and `benchmarks/density_metrics.py` are in `benchmarks/test_density_fleet_search.py` (standard library only, run by `go test ./tests`). The driver tests use a fake evaluator (a step function of K), so no simulator runs.
+
+- **Scaler:** the K cars are the first K of `fleet_order.csv`; fleets are nested across K; `supply_ramped.csv` is exactly what `ramp_supply()` writes for the K-car file (rows equal K, not the master size); same level and K give identical bytes; K outside 1..master is an error.
+- **Slack and fit:** each of the three terms binds when it is the largest; a missing wait is infinitely bad; the isotonic fit is non-increasing in K and conserves the sum.
+- **Bracket and stop:** brackets up by 1.25 (rounded up) and down by 1.25, bisects to within max(2 cars, 2%), stops at 8 runs and reports `converged = false`, never probes a K twice, logs every probe, flags a supply-starved level (master too small), stops at 1 car, clamps the start to the master, takes the larger infeasible K as the lower bound, and K* is a probed K from the isotonic fit.
+- **Results:** the results row and the summary CSV have the documented columns.
+- **Metrics:** on a hand-made one-car run, full-window and steady-state utilization, empty share, kilometres per trip, trips per vehicle-hour and cars per 1,000 requests per hour equal hand-computed values.

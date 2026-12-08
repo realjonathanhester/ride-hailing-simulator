@@ -121,7 +121,12 @@ def window_metrics(run_dir, window_start=-BIG, window_end=BIG):
         trips = [t for t in csv.DictReader(f) if window_start <= int(t["requested_at"]) < window_end]
     completed = [t for t in trips if t["status"] == "completed"]
     waits = [int(t["wait_seconds"]) for t in completed if t["wait_seconds"]]
+    pickups = [int(t["pickup_distance_meters"]) for t in completed if t.get("pickup_distance_meters")]
     return {"requests": len(trips), "completed": len(completed),
+            "completed_by_dropoff": sum(1 for t in completed if t.get("dropoff_at") and window_start <= int(t["dropoff_at"]) < window_end),
+            "mean_pickup_meters": sum(pickups) / len(pickups) if pickups else None,
+            "empty_meters": empty, "on_trip_meters": meters["on_trip"], "on_trip_seconds": seconds["on_trip"],
+            "online_seconds": online,
             "canceled": sum(1 for t in trips if t["status"] == "canceled"),
             "median_wait": nearest_rank(waits, 0.5), "p90_wait": nearest_rank(waits, 0.9),
             "waits_over_600": sum(w > 600 for w in waits),
