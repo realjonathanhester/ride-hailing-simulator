@@ -1,0 +1,132 @@
+{
+ "method": "descriptive fits; bootstrap resamples replicates within each level; ranges are 2.5 and 97.5 percentiles, not significance tests",
+ "draws": 1000,
+ "seed": 20161001,
+ "failed_refits": 0,
+ "data_limit_multiple": 8.0,
+ "points": {
+  "utilization": 23,
+  "cars": 23
+ },
+ "logistic": {
+  "u_lo": {
+   "fit": 0.035298853793605874,
+   "bootstrap_range": [
+    8.536520077418587e-24,
+    0.2379873375252956
+   ]
+  },
+  "u_hi": {
+   "fit": 0.6366869308265992,
+   "bootstrap_range": [
+    0.612379007270536,
+    0.6512036925685026
+   ]
+  },
+  "x0": {
+   "fit": -1.9110201342376942,
+   "bootstrap_range": [
+    -2.2525312814086496,
+    -0.8315501485753286
+   ]
+  },
+  "s": {
+   "fit": 1.4228986984234337,
+   "bootstrap_range": [
+    0.8313465276824359,
+    1.6671937097466254
+   ]
+  }
+ },
+ "power_floor": {
+  "c_inf": {
+   "fit": 238.93328992987242,
+   "bootstrap_range": [
+    208.4273371943259,
+    247.28033018194273
+   ]
+  },
+  "a": {
+   "fit": 56.106521901670774,
+   "bootstrap_range": [
+    32.880108585562986,
+    103.49198728053696
+   ]
+  },
+  "b": {
+   "fit": 1.0679215463434022,
+   "bootstrap_range": [
+    0.6871614085872056,
+    1.3917562549576572
+   ]
+  }
+ },
+ "utilization_knee": {
+  "multiple": 7.362,
+  "log2_multiple": 2.88,
+  "extrapolated_beyond_8x": false,
+  "bootstrap_range_log2_multiple": [
+   1.6597499999998366,
+   3.4902499999997976
+  ],
+  "bootstrap_range_multiple": [
+   3.16,
+   11.238
+  ],
+  "bootstrap_draws_without_a_point": 0
+ },
+ "utilization_ninety": {
+  "multiple": 3.506,
+  "log2_multiple": 1.81,
+  "extrapolated_beyond_8x": false,
+  "bootstrap_range_log2_multiple": [
+   0.7897499999998553,
+   2.44999999999982
+  ],
+  "bootstrap_range_multiple": [
+   1.729,
+   5.464
+  ],
+  "bootstrap_draws_without_a_point": 0
+ },
+ "cars_knee": {
+  "multiple": 10.056,
+  "log2_multiple": 3.33,
+  "extrapolated_beyond_8x": true,
+  "bootstrap_range_log2_multiple": [
+   2.6697499999998153,
+   4.830249999999769
+  ],
+  "bootstrap_range_multiple": [
+   6.363,
+   28.448
+  ],
+  "bootstrap_draws_without_a_point": 0
+ },
+ "cars_ninety": {
+  "multiple": 1.087,
+  "log2_multiple": 0.12,
+  "extrapolated_beyond_8x": false,
+  "bootstrap_range_log2_multiple": [
+   -0.6102500000001149,
+   1.8402499999998327
+  ],
+  "bootstrap_range_multiple": [
+   0.655,
+   3.581
+  ],
+  "bootstrap_draws_without_a_point": 0
+ },
+ "asymptote_check": {
+  "utilization_lower_asymptote_u_lo": 0.035298853793605874,
+  "utilization_at_1_over_8x": 0.2262343250332486,
+  "utilization_upper_asymptote_u_hi": 0.6366869308265992,
+  "utilization_fit_at_8x": 0.6182083447237473,
+  "utilization_fraction_of_1_over_8x_to_u_hi_covered_by_8x": 0.9549799761481956,
+  "cars_asymptote_c_inf": 238.93328992987242,
+  "cars_at_1_over_8x": 755.8762229573973,
+  "cars_fit_at_8x": 245.02282438093155,
+  "cars_fraction_of_1_over_8x_to_c_inf_covered_by_8x": 0.9882201031061685,
+  "note": "u_hi and c_inf are asymptotes beyond any finite density; the fractions say how much of the span from 1/8x to the asymptote the fitted curve has covered by 8x. A fraction under 0.9 means the 90% point is extrapolated beyond the data"
+ }
+}

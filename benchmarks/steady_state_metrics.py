@@ -130,7 +130,9 @@ def window_metrics(run_dir, window_start=-BIG, window_end=BIG):
             "completed_by_dropoff": sum(1 for t in all_trips if t["status"] == "completed" and t.get("dropoff_at")
                                                     and window_start <= int(t["dropoff_at"]) < window_end),
             "mean_pickup_meters": sum(pickups) / len(pickups) if pickups else None,
-            "empty_meters": empty, "on_trip_meters": meters["on_trip"], "on_trip_seconds": seconds["on_trip"],
+            "empty_meters": empty, "on_trip_meters": meters["on_trip"],
+            "idle_meters": meters["idle"], "en_route_meters": meters["en_route"], "repositioning_meters": meters["repositioning"],
+            "on_trip_seconds": seconds["on_trip"],
             "online_seconds": online,
             "canceled": sum(1 for t in trips if t["status"] == "canceled"),
             "median_wait": nearest_rank(waits, 0.5), "p90_wait": nearest_rank(waits, 0.9),

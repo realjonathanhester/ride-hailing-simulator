@@ -117,3 +117,37 @@ level's search starts, so a rerun does not duplicate probes.
 
 Details: [docs/benchmark_spec.md](../docs/benchmark_spec.md#density-ladder-fleet-search).
 
+## Density study replicates, aggregation and fits (research tool)
+
+Phase 3a of the density study repeats the fleet search on fresh replicates of the ladder, straight-line only, for
+1/8x to 8x (no 16x or 32x, no OSRM). Replicate counts follow the design: 8 at 1/8x, 4 at 1/4x, 3 at 1/2x and above.
+Replicate 0 is the phase 2 search; `density_replicate_run.py` adds replicates 1 and up, strictly one cell at a time
+(so the 4x and 8x cells never overlap), and checks a runtime budget before each cell (default 7,200 s). The guard only looks
+between cells, so one slow cell can still run past the budget. Each replicate starts from replicate 0's K* per request at its level. Replicates 1 and up are fresh
+draws: request stream `seed:replicate:requests`, supply stream `seed:replicate:supply`, ramp seed `seed + replicate`.
+
+```
+python3 benchmarks/build_density_ladder.py --raw RAW --out LADDER --multiples 0.125 --replicates 1 2 3 4 5 6 7
+python3 benchmarks/density_replicate_run.py --binary rhs --ladder LADDER --work WORK --reference REPLICATE0_WORK
+python3 benchmarks/density_aggregate.py --work REPLICATE0_WORK WORK --ladder LADDER0 LADDER --out RESULTS \
+    --scratch POOLED_SCRATCH [--run-pooled 0.125 0.25 --binary rhs]
+python3 benchmarks/density_fits.py --replicates-csv RESULTS/density_replicate_results.csv --out RESULTS/density_fits.json
+python3 benchmarks/density_plots.py --replicates-csv RESULTS/density_replicate_results.csv --fits RESULTS/density_fits.json --out RESULTS/plots
+```
+
+- **Aggregation** (`density_aggregate.py`): one row per replicate (K*, status, seeds, input hashes) and one per level
+  (geometric mean of K*, the mean of log K*, with the min and max across replicates; pooled median and p90 wait over
+  the replicates' K* runs). A replicate that never meets the bar within its supply master is `supply_starved`, listed
+  and counted, and left out of the K* mean and the fits. At 1x the noise calibration reads every replicate's probe at
+  one fixed fleet, 318 cars (replicate 0's K*).
+- **Pooled-bar fleet at low density** (an addition, see the PR): at 1/8x one request is 0.8% of completion, so one
+  cancel fails the 99.5% bar. Every replicate is run at the same cars per request on a grid, the trips are pooled,
+  and the bar is judged on the pooled trips; a bootstrap over replicates gives a range.
+- **Fits** (`density_fits.py`, needs scipy): utilization `u(x) = u_lo + (u_hi - u_lo) / (1 + exp(-(x - x0)/s))` with
+  `x = log2 m`, and cars per 1,000 requests/h `c(m) = c_inf + a m^-b`; bootstrap over replicates within each level
+  (1,000 draws, fixed seed); knee and 90%-of-asymptote points, flagged when beyond 8x. Descriptive only, no
+  significance claims.
+- **Plots** (`density_plots.py`, needs matplotlib): the six plots of the design, small PNGs.
+
+Committed results: `benchmarks/density_study_replicates/` (CSV tables, JSON fits, plots). Generated run data is not committed.
+
