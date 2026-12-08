@@ -1,6 +1,6 @@
 # Dispatch matcher: Test specification
 
-REVISED DRAFT. The only kind of test in `matchers/dispatch/` is a component test of the matcher itself, plus exactly one simulation smoke test. There are no unit tests of internals (cost model, candidate generator, MeteredRouter, cache, supply model, stopping rule, or config parsing).
+REVISED DRAFT. The only kind of test in `matchers/dispatch/` is a component test of the matcher itself, plus exactly one simulation smoke test (and the repositioning leakage tests, the one stated exception; see [Repositioning leakage](#repositioning-leakage-reposition_leakage_testgo)). There are no unit tests of internals (cost model, candidate generator, MeteredRouter, cache, supply model, stopping rule, or config parsing).
 
 ## Rule
 
@@ -22,6 +22,8 @@ matchers/dispatch/
 ├── routing_test.go         # call-cost stopping, bound_only, cache hits
 ├── reassignment_test.go    # soft move, lock, no-improvement costs nothing
 ├── properties_test.go      # generated MatchInputs: exact vs exhaustive, monotone cost, deterministic, vs greedy
+├── reposition_test.go      # repositioning through Match: off by default, opt-in and hash when off, gap, inbound supply, limits, no reposition for changed cars
+├── reposition_leakage_test.go # repositioning leakage: truncation, perturbation, latest requested_at (simulation level, the stated exception)
 ├── smoke_test.go           # the one simulation-level test
 └── testdata/
     ├── dispatch/           # matcher config TOML passed to Init (`base_dispatch.toml` and variants)
@@ -154,6 +156,46 @@ With `driver_cost_per_hour = 0`, `routing_call_cost = $0`, extra-wait cap off an
 #### `deterministic_match`
 
 Two fresh matchers, each `Init`+`Match` on equal inputs, return equal `[]PlanChange` and produce equal fake-router counts.
+
+### Repositioning (`reposition_test.go`)
+
+Demand at Coit Tower comes from requests already assigned to a busy car at Kezar Stadium that frees up long after `supply_soon_seconds`, requested 60 s before `now`, so they count only as trailing arrivals and no router is needed. The base config is `reposition_enabled = true` with every other default.
+
+#### `repositioning_is_off_by_default_and_explicit_on_opts_in`
+
+With no config, the defaults have `reposition_enabled = false` and `reposition_wait_saved_seconds = 600` (the tuned value, used when repositioning is switched on), and `Match` sends no reposition. An explicit `reposition_enabled = true` sends the idle car, so the strategy stays covered. With repositioning on, `dispatch_config.json` records the reposition settings and `reposition_decisions.csv` is written. A config that sets `reposition_enabled = false` (even with another reposition setting) leaves no reposition field in `dispatch_config.json`, writes no `reposition_decisions.csv`, and has the `ConfigSHA256` of the config as it was before repositioning existed, so off runs reproduce the earlier outputs byte for byte.
+
+#### `idle_car_is_sent_to_undersupplied_zone`
+
+An idle car at Union Square and two riders' demand at Coit Tower: the car is sent to Coit Tower (the centroid). `reposition_decisions = 1`; the one row has `target_gap = 2` and `latest_requested_at_used = T+540`.
+
+#### `inbound_cars_fill_the_gap`
+
+With one rider's demand, only the lower `supply_id` of two idle cars moves. A car already repositioning toward Coit Tower counts as its supply, so nobody moves. A car repositioning elsewhere is not sent again.
+
+#### `no_reposition_for_car_changed_in_the_same_call`
+
+When the idle car is assigned an open request at Coit Tower in the same call, it gets that plan and no reposition. In the typical forward-dispatch input, on a request trigger and on a batch tick, no car gets two changes, a plan and a reposition, or a reposition with a plan.
+
+#### `reposition_limits`
+
+Each limit alone stops the move in the base case: `reposition_max_meters = 1000`, `reposition_max_seconds = 100`, `reposition_min_gap_requests = 3`, `reposition_hysteresis_dollars = 5`, `reposition_compliance = 0`, `reposition_min_idle_seconds = 60` (first sight). A car whose `offline_at` is 300 s away is still repositioned, and `reposition_offline_buffer_seconds` is rejected as an unknown setting. After a move, the car seen idle again 100 s later stays (cooldown 300 s), and moves 400 s later. With compliance 0.5, between 10 and 30 of 40 idle cars move, the same ones on every run.
+
+### Repositioning leakage (`reposition_leakage_test.go`)
+
+These are the plan's leakage tests, run through `runner.RunFiles` on `benchmarks/austin_weekday_100` on straight lines with `reposition_enabled = true` (explicit opt-in). They are the one stated exception to the single smoke test: leakage can only be shown across whole runs. The cut `t` is the median `requested_at`.
+
+#### `reposition_leakage_truncation`
+
+The full request file and a copy keeping only `requested_at <= t` give the same `reposition_decisions.csv` rows and `reposition_started` rows up to `t`, and there are some.
+
+#### `reposition_leakage_perturbation`
+
+Requests after `t` are perturbed: one in three deleted, one in three moved 0.01 degrees north, and one in three copied under a new id. Rows up to `t` are unchanged, and the decisions as a whole do change, so the perturbation matters.
+
+#### Latest `requested_at` instrumentation
+
+In every leakage run, every decision's `latest_requested_at_used` is at or before its `decided_at`.
 
 ### Smoke test (`smoke_test.go`)
 

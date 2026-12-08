@@ -15,4 +15,6 @@ matching_config = "dispatch.toml"   # optional; a [dispatch] table, defaults whe
 - Design, settings and outputs: [docs/spec.md](docs/spec.md)
 - Tests: [docs/test_specs.md](docs/test_specs.md); run them with `go test ./matchers/dispatch/...`
 
+Supply repositioning, **off by default; opt in with `reposition_enabled = true`** in the `[dispatch]` table. When it is on, the other reposition settings are the tuned settings, and the matcher also sends idle cars toward zones short of supply. With the default, dispatch keeps the earlier outputs and config hash. It uses a zone gap built from past requests only, and the same rider-wait and supply-scaled driver dollars it uses for pickups. Repositioning runs on the existing matcher calls and adds `reposition_decisions` to `matcher_summary.json` and a `reposition_decisions.csv` file. Pair it with the `simple` driver behavior, because `return_to_origin` drives home after every arrival. See [docs/spec.md](docs/spec.md#repositioning).
+
 Results comparing this matcher with other matchers are internal only.

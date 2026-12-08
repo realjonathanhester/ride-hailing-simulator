@@ -45,6 +45,58 @@ type Config struct {
 	ForwardDispatchMaxExtraWaitSeconds int64   `toml:"forward_dispatch_max_extra_wait_seconds" json:"forward_dispatch_max_extra_wait_seconds"`
 	LockForwardDispatch                bool    `toml:"lock_forward_dispatch" json:"lock_forward_dispatch"`
 	AuditRegret                        bool    `toml:"audit_regret" json:"audit_regret"`
+
+	// Supply repositioning (docs/spec.md, Repositioning). Off by default; opt
+	// in with reposition_enabled = true. When it is on, the other reposition
+	// defaults are the locked tuned settings (reposition_wait_saved_seconds 600).
+	// These fields are left out of the canonical JSON, and so of the config
+	// hash and dispatch_config.json, while reposition_enabled is false, so
+	// runs that switch repositioning off keep the bytes and hash of runs from
+	// before repositioning existed.
+	RepositionEnabled           bool    `toml:"reposition_enabled" json:"-"`
+	RepositionZoneMeters        int64   `toml:"reposition_zone_meters" json:"-"`
+	RepositionMaxMeters         int64   `toml:"reposition_max_meters" json:"-"`
+	RepositionMaxSeconds        int64   `toml:"reposition_max_seconds" json:"-"`
+	RepositionCooldownSeconds   int64   `toml:"reposition_cooldown_seconds" json:"-"`
+	RepositionHysteresisDollars float64 `toml:"reposition_hysteresis_dollars" json:"-"`
+	RepositionMinGapRequests    float64 `toml:"reposition_min_gap_requests" json:"-"`
+	RepositionMinIdleSeconds    int64   `toml:"reposition_min_idle_seconds" json:"-"`
+	RepositionCompliance        float64 `toml:"reposition_compliance" json:"-"`
+	RepositionWaitSavedSeconds  float64 `toml:"reposition_wait_saved_seconds" json:"-"`
+}
+
+// repositionJSON is the reposition part of the canonical JSON, written only
+// when repositioning is on.
+type repositionJSON struct {
+	RepositionEnabled           bool    `json:"reposition_enabled"`
+	RepositionZoneMeters        int64   `json:"reposition_zone_meters"`
+	RepositionMaxMeters         int64   `json:"reposition_max_meters"`
+	RepositionMaxSeconds        int64   `json:"reposition_max_seconds"`
+	RepositionCooldownSeconds   int64   `json:"reposition_cooldown_seconds"`
+	RepositionHysteresisDollars float64 `json:"reposition_hysteresis_dollars"`
+	RepositionMinGapRequests    float64 `json:"reposition_min_gap_requests"`
+	RepositionMinIdleSeconds    int64   `json:"reposition_min_idle_seconds"`
+	RepositionCompliance        float64 `json:"reposition_compliance"`
+	RepositionWaitSavedSeconds  float64 `json:"reposition_wait_saved_seconds"`
+}
+
+// configFields is Config without its methods, for plain JSON encoding.
+type configFields Config
+
+// MarshalJSON writes the config fields in order and, only when
+// repositioning is on, the reposition fields after them.
+func (c Config) MarshalJSON() ([]byte, error) {
+	base, err := json.Marshal(configFields(c))
+	if err != nil || !c.RepositionEnabled {
+		return base, err
+	}
+	extra, err := json.Marshal(repositionJSON{c.RepositionEnabled, c.RepositionZoneMeters, c.RepositionMaxMeters, c.RepositionMaxSeconds,
+		c.RepositionCooldownSeconds, c.RepositionHysteresisDollars, c.RepositionMinGapRequests, c.RepositionMinIdleSeconds,
+		c.RepositionCompliance, c.RepositionWaitSavedSeconds})
+	if err != nil {
+		return nil, err
+	}
+	return append(append(base[:len(base)-1], ','), extra[1:]...), nil
 }
 
 // Dollars is a float64 that may be +Inf (fidelity bound_only). It is written
@@ -100,6 +152,16 @@ func DefaultConfig() Config {
 		ForwardDispatchMaxRemainingSeconds: 900,
 		ForwardDispatchMaxChain:            1,
 		ForwardDispatchMaxExtraWaitSeconds: 600,
+		RepositionEnabled:                  false,
+		RepositionZoneMeters:               1500,
+		RepositionMaxMeters:                3000,
+		RepositionMaxSeconds:               600,
+		RepositionCooldownSeconds:          300,
+		RepositionHysteresisDollars:        0.50,
+		RepositionMinGapRequests:           1,
+		RepositionMinIdleSeconds:           0,
+		RepositionCompliance:               1.0,
+		RepositionWaitSavedSeconds:         600,
 	}
 }
 
@@ -144,6 +206,11 @@ func parseConfig(data []byte) (Config, error) {
 	case c.CacheTimeBucketSeconds < 0 || c.SupplySoonSeconds < 0 || c.DemandHistorySeconds < 0 || c.DemandHorizonSeconds < 0 ||
 		c.ForwardDispatchMaxRemainingSeconds < 0 || c.ForwardDispatchMaxExtraWaitSeconds < 0:
 		return Config{}, fmt.Errorf("dispatch config: time settings must not be negative")
+	case c.RepositionZoneMeters <= 0 || c.RepositionMaxMeters < 0 || c.RepositionMaxSeconds < 0 || c.RepositionCooldownSeconds < 0 ||
+		c.RepositionMinIdleSeconds < 0 || c.RepositionHysteresisDollars < 0 || c.RepositionWaitSavedSeconds < 0:
+		return Config{}, fmt.Errorf("dispatch config: reposition_zone_meters must be positive and the other reposition settings not negative")
+	case c.RepositionCompliance < 0 || c.RepositionCompliance > 1:
+		return Config{}, fmt.Errorf("dispatch config: reposition_compliance must be between 0 and 1")
 	case c.SupplyRatioReference <= 0 || c.SupplyScaleMin <= 0 || c.SupplyScaleMax < c.SupplyScaleMin:
 		return Config{}, fmt.Errorf("dispatch config: supply_ratio_reference and supply_scale_min must be positive, and supply_scale_max at least supply_scale_min")
 	}

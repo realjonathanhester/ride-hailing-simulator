@@ -11,9 +11,16 @@ import (
 
 // Matcher output file names, written by the runner after Summary.
 const (
-	ConfigFile    = "dispatch_config.json"
-	DecisionsFile = "dispatch_decisions.csv"
+	ConfigFile              = "dispatch_config.json"
+	DecisionsFile           = "dispatch_decisions.csv"
+	RepositionDecisionsFile = "reposition_decisions.csv"
 )
+
+var repositionColumns = []string{
+	"decided_at", "trigger", "supply_id", "source_zone", "target_zone", "target_lat", "target_lng",
+	"source_supply", "source_demand", "target_supply", "target_demand", "target_gap", "travel_seconds_estimate",
+	"value_dollars", "cost_dollars", "driver_cost_per_hour_effective", "latest_requested_at_used",
+}
 
 var decisionColumns = []string{
 	"decided_at", "trigger", "request_id", "supply_id", "candidate_kind", "previous_supply_id",
@@ -116,12 +123,36 @@ func (m *Matcher) Summary() (model.MatcherSummary, error) {
 	if err := w.Error(); err != nil {
 		return model.MatcherSummary{}, err
 	}
-	return model.MatcherSummary{
-		ConfigSHA256: m.config.sha256(),
-		Fields:       fields,
-		Files: []model.MatcherFile{
-			{Name: ConfigFile, Data: append(config, '\n')},
-			{Name: DecisionsFile, Data: decisions.Bytes()},
-		},
-	}, nil
+	files := []model.MatcherFile{
+		{Name: ConfigFile, Data: append(config, '\n')},
+		{Name: DecisionsFile, Data: decisions.Bytes()},
+	}
+	if m.config.RepositionEnabled {
+		fields["reposition_decisions"] = integer(int64(len(m.reposition.rows)))
+		data, err := m.repositionDecisions()
+		if err != nil {
+			return model.MatcherSummary{}, err
+		}
+		files = append(files, model.MatcherFile{Name: RepositionDecisionsFile, Data: data})
+	}
+	return model.MatcherSummary{ConfigSHA256: m.config.sha256(), Fields: fields, Files: files}, nil
+}
+
+// repositionDecisions is reposition_decisions.csv: one row per reposition
+// the matcher sent, written only when repositioning is on.
+func (m *Matcher) repositionDecisions() ([]byte, error) {
+	var out bytes.Buffer
+	w := csv.NewWriter(&out)
+	w.Write(repositionColumns)
+	zone := func(k zoneKey) string { return integer(k[0]) + ":" + integer(k[1]) }
+	coordinate := func(v float64) string { return strconv.FormatFloat(v, 'f', 6, 64) }
+	for _, row := range m.reposition.rows {
+		w.Write([]string{
+			integer(row.decidedAt), row.trigger, row.supplyID, zone(row.sourceZone), zone(row.targetZone), coordinate(row.target.Lat), coordinate(row.target.Lng),
+			dollars(row.sourceSupply), dollars(row.sourceDemand), dollars(row.targetSupply), dollars(row.targetDemand), dollars(row.targetDemand - row.targetSupply),
+			integer(row.travelSeconds), dollars(row.valueDollars), dollars(row.costDollars), dollars(row.driverCostPerHour), integer(row.latestRequestedAt),
+		})
+	}
+	w.Flush()
+	return out.Bytes(), w.Error()
 }
