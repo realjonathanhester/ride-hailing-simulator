@@ -212,5 +212,8 @@ synthetic city's tables (`reports/insights_data/density_synthetic_city/`).
 `insights_supply_response.py` writes the supply-response curves of `density_supply_response.py` (rerun with reassignment off) as tidy CSVs under
 `reports/insights_data/supply_response/`, with provenance columns and the reassignment-on comparison.
 
+`insights_batching_window.py` writes the batching-window sweep of `batching_window_sweep.py` (rerun with reassignment off) as tidy CSVs under
+`reports/insights_data/batching_window/`, with provenance columns, the change from 0 s and the reassignment-on comparison.
+
 `insights_reassignment_mode.py` writes the reassignment-mode table (`re_decide_all`, `new_car_only`, off) as tidy CSVs under
 `reports/insights_data/reassignment_mode/`, with provenance columns and the matcher speedup relative to `re_decide_all`.
