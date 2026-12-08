@@ -14,6 +14,15 @@ cancellation are percent of requests; counts are the trailing columns.
 
     python3 benchmarks/insights_density_ladder.py --aggregate AGGREGATE_OUT --work SEARCH_WORK --commit SHA \\
         --out reports/insights_data/density_ladder
+
+The same generator writes the synthetic city's tables. Pass the synthetic city's old results and another file prefix:
+
+    python3 benchmarks/insights_density_ladder.py --aggregate AGGREGATE_OUT --work SEARCH_WORK --commit SHA \\
+        --old benchmarks/density_study_synthetic/density_replicate_results.csv --name density_synthetic_city \\
+        --out reports/insights_data/density_synthetic_city
+
+The level table also carries the new K* geometric mean over only the replicates the old study has, with its change, because the old
+synthetic study has one replicate at 8x where the rerun has three.
 """
 from __future__ import annotations
 
@@ -103,9 +112,12 @@ def replicate_rows(aggregate_rows, old_rows, work, provenance):
 
 def level_rows(level_summary, replicates, old_rows, provenance):
     old_by_level = {}
+    old_replicates = {}
     for r in old_rows:
         if int(r["replicate"]) <= 2:
             old_by_level.setdefault(float(r["multiple"]), []).append(number(r["k_star"]))
+            if number(r["k_star"]):
+                old_replicates.setdefault(float(r["multiple"]), set()).add(int(r["replicate"]))
     out = []
     for s in level_summary:
         multiple = float(s["multiple"])
@@ -133,6 +145,9 @@ def level_rows(level_summary, replicates, old_rows, provenance):
         row.update({"old_k_star_geometric_mean_reassignment_on": old_mean,
                     "old_replicates_reached_reassignment_on": sum(1 for v in old if v),
                     "k_star_change_percent_versus_reassignment_on": change_percent(row["k_star_geometric_mean"], old_mean)})
+        same = geometric_mean([r["k_star"] for r in reached if r["replicate"] in old_replicates.get(multiple, set())])
+        row.update({"k_star_geometric_mean_over_old_replicates": same,
+                    "k_star_change_percent_over_old_replicates": change_percent(same, old_mean)})
         out.append(row)
     return out
 
@@ -152,6 +167,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--settings", default=str(HERE / "density_study_settings.toml"))
     p.add_argument("--old", default=str(OLD))
+    p.add_argument("--name", default="density_ladder", help="file prefix: NAME_replicates.csv and NAME_levels.csv")
     a = p.parse_args()
     import hashlib
     text = Path(a.settings).read_bytes()
@@ -167,8 +183,8 @@ def main():
         row["settings_sha256"] = next((r["settings_sha256"] for r in replicates if r["settings_sha256"]), None)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    write(out / "density_ladder_replicates.csv", replicates)
-    write(out / "density_ladder_levels.csv", levels)
+    write(out / f"{a.name}_replicates.csv", replicates)
+    write(out / f"{a.name}_levels.csv", levels)
     print(f"{len(replicates)} replicate rows, {len(levels)} level rows")
 
 

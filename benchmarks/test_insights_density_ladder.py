@@ -48,6 +48,19 @@ class InsightsLadderTests(unittest.TestCase):
         self.assertIsNone(rows[0]["k_star"])
         self.assertIsNone(rows[0]["completion_percent"])
 
+    def test_level_comparison_over_the_replicates_the_old_study_has(self):
+        summary = [{"multiple": "8.0", "requests_per_hour": "4000", "geometric_mean_k_star": "300", "min_k_star": "200", "max_k_star": "450",
+                    "geometric_mean_cars_per_request": "0.3", "min_cars_per_request": "0.2", "max_cars_per_request": "0.45",
+                    "pooled_median_wait": "200", "pooled_p90_wait": "500", **{f"mean_{w}_{m}": "0.5" for w in ("steady", "full") for m in insights.METRICS}}]
+        replicates = [{"multiple": 8.0, "replicate": r, "k_star": k, "completion_percent": 99.6, "cancellation_percent": 0.4}
+                      for r, k in ((0, 200), (1, 300), (2, 450))]
+        old = [{"multiple": "8.0", "replicate": "0", "k_star": "250", "status": "searched"}]
+        row = insights.level_rows(summary, replicates, old, PROVENANCE)[0]
+        self.assertEqual(row["old_k_star_geometric_mean_reassignment_on"], 250.0)
+        self.assertEqual(row["k_star_geometric_mean_over_old_replicates"], 200.0)
+        self.assertEqual(row["k_star_change_percent_over_old_replicates"], -20.0)
+        self.assertEqual(row["k_star_change_percent_versus_reassignment_on"], 20.0)
+
     def test_geometric_mean_and_change(self):
         self.assertEqual(insights.geometric_mean([100, 400, None]), 200.0)
         self.assertIsNone(insights.change_percent(None, 10))
