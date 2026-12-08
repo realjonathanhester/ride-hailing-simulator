@@ -26,3 +26,5 @@ Other fleet sizes and supply placements: `--supply-only FILE --fleet N --seed S`
 - All cars are online from `window_start` until `window_end` plus a 3,600 s finish buffer. There is no ramp, so utilization is diluted at the start and the end of the window.
 - Each car starts at the origin of a distinct trip of the chunk, drawn with a seeded generator, so the starting spread follows the demand. A different seed moves the same fleet size to different places.
 - The bar was met at 1,035 with no margin on completion (exactly 3,582), and 1,031 to 1,034 miss it by two trips. Treat the fleet size as sitting on the edge.
+
+`supply_ramped.csv` and `ramp_stats.json` are opt-in files from `python3 benchmarks/ramp_supply.py --set benchmarks/dense_1rps_tune` (edge-only, seed 20161001). All cars are already online at the first request, so only the tail changes (2,070 to 1,130 car-hours). With the dispatch matcher `trips.csv` is byte-identical to the canonical run's (3,582 completed, median 76 s, p90 537 s) and full-run utilization rises from 0.303 to 0.494.

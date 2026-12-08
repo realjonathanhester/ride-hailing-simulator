@@ -52,17 +52,22 @@ def shifts(d):
     return d
 
 
+def weekday_pool(d):
+    """Add the local date column to d (in place) and return the weekday trips of the steady-state period."""
+    d["date"] = d.req.dt.strftime("%Y-%m-%d")
+    hol = {str(x.date()) for x in USFederalHolidayCalendar().holidays("2016-01-01", "2017-12-31")}
+    pool_mask = ((d.req.dt.dayofweek < 5) & (d.date >= WINDOW[0]) & (d.date <= WINDOW[1])
+                 & ~d.date.isin(hol) & ~d.date.isin(EXTRA_EXCLUDE))
+    return d[pool_mask].copy()
+
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--raw", required=True); p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=SEED, help="resample seed; the shipped benchmark uses %d" % SEED)
     args = p.parse_args()
     rng = np.random.default_rng(args.seed)
     d = shifts(load(args.raw))           # shifts are chained on the full timeline (cross midnight)
-    d["date"] = d.req.dt.strftime("%Y-%m-%d")
-    hol = {str(x.date()) for x in USFederalHolidayCalendar().holidays("2016-01-01", "2017-12-31")}
-    pool_mask = ((d.req.dt.dayofweek < 5) & (d.date >= WINDOW[0]) & (d.date <= WINDOW[1])
-                 & ~d.date.isin(hol) & ~d.date.isin(EXTRA_EXCLUDE))
-    pool = d[pool_mask].copy()
+    pool = weekday_pool(d)
     midnight = pool.req.dt.normalize()
     pool["tod"] = (pool.req - midnight).dt.total_seconds().astype(int)
     pool["bin"] = pool.tod // BIN_SECONDS
