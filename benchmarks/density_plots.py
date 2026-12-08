@@ -8,13 +8,15 @@
   5 kilometres_and_trips              kilometres per trip (empty and occupied, stacked) and trips per vehicle-hour
   6 diagnostics                       K* as a share of the supply master, and which bar term bound at K*
 
-Fitted curves are dashed and shaded beyond 8x, where the data end. Descriptive only; no significance claims.
+Fitted curves are dashed and shaded beyond 8x, where the data end. A level the fit leaves out (1/8x, where K* is
+censored in some replicates) is drawn hollow and is not in the line. Descriptive only; no significance claims.
 
     python3 benchmarks/density_plots.py --replicates-csv density_replicate_results.csv --fits density_fits.json --out plots
 """
 from __future__ import annotations
 
 import argparse
+import math
 import json
 from pathlib import Path
 
@@ -51,7 +53,8 @@ def levels_of(rows):
     return sorted({r["multiple"] for r in rows})
 
 
-def level_means(rows, key):
+def level_means(rows, key, excluded=()):
+    rows = [r for r in rows if r["multiple"] not in excluded]
     xs, ys = [], []
     for m in levels_of(rows):
         v = [r[key] for r in reached(rows) if r["multiple"] == m and r.get(key) is not None]
@@ -82,12 +85,16 @@ def shade_extrapolated(ax, upper):
     ax.axvspan(LIMIT, upper, color="grey", alpha=0.12, lw=0, label="beyond the data (past 8×)")
 
 
-def scatter_and_mean(ax, rows, key, color, name, scale=1.0):
-    r = reached(rows)
-    ax.scatter([x["multiple"] for x in r if x.get(key) is not None], [x[key] * scale for x in r if x.get(key) is not None],
-               s=14, alpha=0.55, color=color, label=f"{name} (one dot per replicate)")
-    xs, ys = level_means(rows, key)
-    ax.plot(xs, [y * scale for y in ys], color=color, lw=1.2)
+def scatter_and_mean(ax, rows, key, color, name, excluded=()):
+    r = [x for x in reached(rows) if x.get(key) is not None]
+    used = [x for x in r if x["multiple"] not in excluded]
+    left_out = [x for x in r if x["multiple"] in excluded]
+    ax.scatter([x["multiple"] for x in used], [x[key] for x in used], s=14, alpha=0.55, color=color, label=f"{name} (one dot per replicate)")
+    if left_out:
+        ax.scatter([x["multiple"] for x in left_out], [x[key] for x in left_out], s=16, facecolors="none", edgecolors=color,
+                   label="censored level, left out of fit and line")
+    xs, ys = level_means(rows, key, excluded)
+    ax.plot(xs, ys, color=color, lw=1.2)
 
 
 def save(fig, out, name):
@@ -98,15 +105,15 @@ def save(fig, out, name):
     return path
 
 
-def extended(rows, upper=32.0):
-    return np.geomspace(min(levels_of(rows)), upper, 200)
+def extended(rows, upper=32.0, excluded=()):
+    return np.geomspace(min(m for m in levels_of(rows) if m not in excluded), upper, 200)
 
 
-def plot_utilization(rows, result, out):
+def plot_utilization(rows, result, out, excluded=()):
     fig, ax = plt.subplots(figsize=SIZE)
-    scatter_and_mean(ax, rows, "full_utilization", "tab:blue", "utilization")
+    scatter_and_mean(ax, rows, "full_utilization", "tab:blue", "utilization", excluded)
     p = result["logistic"]
-    m = extended(rows)
+    m = extended(rows, excluded=excluded)
     ax.plot(m, fits.logistic(np.log2(m), *[p[n]["fit"] for n in ("u_lo", "u_hi", "x0", "s")]), "--", color="black", lw=1, label="logistic fit (shaded past 8×)")
     shade_extrapolated(ax, 32)
     style(ax, rows, "Utilization at the service bar", "time utilization")
@@ -114,22 +121,22 @@ def plot_utilization(rows, result, out):
     return save(fig, out, NAMES[0])
 
 
-def plot_empty(rows, out):
+def plot_empty(rows, out, excluded=()):
     fig, ax = plt.subplots(figsize=SIZE)
-    scatter_and_mean(ax, rows, "full_empty_share", "tab:red", "empty-distance share")
-    scatter_and_mean(ax, rows, "full_pickup_share", "tab:orange", "pickup part")
+    scatter_and_mean(ax, rows, "full_empty_share", "tab:red", "empty-distance share", excluded)
+    scatter_and_mean(ax, rows, "full_pickup_share", "tab:orange", "pickup part", excluded)
     style(ax, rows, "Empty distance share and its pickup part", "share of vehicle distance")
     ax.legend(fontsize=6)
     return save(fig, out, NAMES[1])
 
 
-def plot_cars(rows, result, out):
+def plot_cars(rows, result, out, excluded=()):
     fig, ax = plt.subplots(figsize=SIZE)
-    scatter_and_mean(ax, rows, "full_cars_per_1000_requests_per_hour", "tab:green", "cars per 1,000 requests/h")
+    scatter_and_mean(ax, rows, "full_cars_per_1000_requests_per_hour", "tab:green", "cars per 1,000 requests/h", excluded)
     p = result["power_floor"]
-    m = extended(rows)
+    m = extended(rows, excluded=excluded)
     ax.plot(m, fits.power_floor(m, *[p[n]["fit"] for n in ("c_inf", "a", "b")]), "--", color="black", lw=1, label="c_inf + a·m^-b fit")
-    xs, ys = level_means(rows, "full_cars_per_1000_requests_per_hour")
+    xs, ys = level_means(rows, "full_cars_per_1000_requests_per_hour", excluded)
     ax.axhline(ys[xs.index(1.0)] if 1.0 in xs else ys[0], color="grey", ls=":", lw=1, label="flat: fleet scaled in proportion to demand (level at 1×)")
     ax.set_yscale("log")
     shade_extrapolated(ax, 32)
@@ -140,7 +147,7 @@ def plot_cars(rows, result, out):
 
 def plot_marginal(rows, result, out):
     fig, (a, b) = plt.subplots(1, 2, figsize=(SIZE[0] * 1.5, SIZE[1]))
-    x = np.linspace(-3, 5, 200)
+    x = np.linspace(math.log2(result.get("lowest_multiple_in_fit", 0.125)), 5, 200)
     lp = result["logistic"]
     params = [lp[n]["fit"] for n in ("u_lo", "u_hi", "x0", "s")]
     a.plot(2.0 ** x, 100 * (fits.logistic(x + 1, *params) - fits.logistic(x, *params)), color="tab:blue")
@@ -159,9 +166,9 @@ def plot_marginal(rows, result, out):
     return save(fig, out, NAMES[3])
 
 
-def plot_kilometres(rows, out):
+def plot_kilometres(rows, out, excluded=()):
     fig, (a, b) = plt.subplots(1, 2, figsize=(SIZE[0] * 1.5, SIZE[1]))
-    ms = levels_of(rows)
+    ms = [m for m in levels_of(rows) if m not in excluded]
     empty = [level_mean(rows, "full_empty_kilometres_per_trip", m) for m in ms]
     occupied = [level_mean(rows, "full_occupied_kilometres_per_trip", m) for m in ms]
     pos = np.arange(len(ms))
@@ -173,14 +180,14 @@ def plot_kilometres(rows, out):
     a.set_ylabel("kilometres per completed trip")
     a.set_title("Vehicle kilometres per trip", fontsize=9)
     a.legend(fontsize=6)
-    scatter_and_mean(b, rows, "full_trips_per_vehicle_hour", "tab:purple", "trips per vehicle-hour")
+    scatter_and_mean(b, rows, "full_trips_per_vehicle_hour", "tab:purple", "trips per vehicle-hour", excluded)
     style(b, rows, "Trips per vehicle-hour", "trips per vehicle-hour")
     return save(fig, out, NAMES[4])
 
 
-def plot_diagnostics(rows, out):
+def plot_diagnostics(rows, out, excluded=()):
     fig, (a, b) = plt.subplots(1, 2, figsize=(SIZE[0] * 1.5, SIZE[1]))
-    scatter_and_mean(a, rows, "k_star_share_of_master", "tab:brown", "K* / master")
+    scatter_and_mean(a, rows, "k_star_share_of_master", "tab:brown", "K* / master", ())
     a.set_ylim(0, 1)
     style(a, rows, "K* as a share of the supply master", "share")
     ms = levels_of(rows)
@@ -208,8 +215,9 @@ def plot_diagnostics(rows, out):
 def make_all(rows, result, out):
     Path(out).mkdir(parents=True, exist_ok=True)
     rows = in_scope(rows)
-    return [plot_utilization(rows, result, out), plot_empty(rows, out), plot_cars(rows, result, out),
-            plot_marginal(rows, result, out), plot_kilometres(rows, out), plot_diagnostics(rows, out)]
+    excluded = tuple(result.get("excluded_multiples", ()))
+    return [plot_utilization(rows, result, out, excluded), plot_empty(rows, out, excluded), plot_cars(rows, result, out, excluded),
+            plot_marginal(rows, result, out), plot_kilometres(rows, out, excluded), plot_diagnostics(rows, out)]
 
 
 def main():

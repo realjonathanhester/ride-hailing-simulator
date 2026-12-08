@@ -123,7 +123,8 @@ Phase 3a of the density study repeats the fleet search on fresh replicates of th
 1/8x to 8x (no 16x or 32x, no OSRM). Replicate counts follow the design: 8 at 1/8x, 4 at 1/4x, 3 at 1/2x and above.
 Replicate 0 is the phase 2 search; `density_replicate_run.py` adds replicates 1 and up, strictly one cell at a time
 (so the 4x and 8x cells never overlap), and checks a runtime budget before each cell (default 7,200 s). The guard only looks
-between cells, so one slow cell can still run past the budget. Each replicate starts from replicate 0's K* per request at its level. Replicates 1 and up are fresh
+between cells, so one slow cell can still run past the budget; it scales the remaining estimate by the observed
+actual-to-expected ratio only after 60 s of expected work are done, because a ratio from sub-second cells is noise. Each replicate starts from replicate 0's K* per request at its level. Replicates 1 and up are fresh
 draws: request stream `seed:replicate:requests`, supply stream `seed:replicate:supply`, ramp seed `seed + replicate`.
 
 ```
@@ -137,17 +138,62 @@ python3 benchmarks/density_plots.py --replicates-csv RESULTS/density_replicate_r
 
 - **Aggregation** (`density_aggregate.py`): one row per replicate (K*, status, seeds, input hashes) and one per level
   (geometric mean of K*, the mean of log K*, with the min and max across replicates; pooled median and p90 wait over
-  the replicates' K* runs). A replicate that never meets the bar within its supply master is `supply_starved`, listed
-  and counted, and left out of the K* mean and the fits. At 1x the noise calibration reads every replicate's probe at
-  one fixed fleet, 318 cars (replicate 0's K*).
+  the replicates' K* runs). A replicate that never meets the bar within its supply master is `supply_starved`: its K* is
+  censored above the master. Each such replicate is listed with its master's cars per request, and the level line reads
+  "K* above master (>1.15-1.31 cars/request) in 4 of 8" next to the reached-only mean, which is a biased, easier subset.
+  At 1x the noise calibration reads every replicate's probe at one fixed fleet, 318 cars (replicate 0's K*).
 - **Pooled-bar fleet at low density** (an addition, see the PR): at 1/8x one request is 0.8% of completion, so one
   cancel fails the 99.5% bar. Every replicate is run at the same cars per request on a grid, the trips are pooled,
-  and the bar is judged on the pooled trips; a bootstrap over replicates gives a range.
+  and the bar is judged on the pooled trips; a bootstrap over replicates gives a range. This is a secondary column.
+  Each replicate runs up to its own master, then is held at the master and flagged `capped` (the grid used to stop at the
+  smallest master). Bootstrap resamples that never pass inside the grid are kept, so the upper end reads ">grid top,
+  censored" instead of being dropped. The pooled p90 at the pooled-bar fleet is over all replicates of the level.
 - **Fits** (`density_fits.py`, needs scipy): utilization `u(x) = u_lo + (u_hi - u_lo) / (1 + exp(-(x - x0)/s))` with
   `x = log2 m`, and cars per 1,000 requests/h `c(m) = c_inf + a m^-b`; bootstrap over replicates within each level
   (1,000 draws, fixed seed); knee and 90%-of-asymptote points, flagged when beyond 8x. Descriptive only, no
-  significance claims.
+  significance claims. **The censored 1/8x level is dropped from the primary fits** (the whole level, not only the
+  censored replicates, because the reached replicates are a biased subset); a sensitivity fit keeps it
+  (`density_fits_all_levels.json`; `--exclude-multiples 0.125` makes the primary). A lower-bound (censored regression)
+  treatment is not implemented. The 90% point is then measured from the lowest fitted level, 1/4x. With 3-4 replicates the
+  knee locations are fragile and indicative only: dropping 1/8x moves the Austin utilization knee from 7.4x to 4.8x.
 - **Plots** (`density_plots.py`, needs matplotlib): the six plots of the design, small PNGs.
 
 Committed results: `benchmarks/density_study_replicates/` (CSV tables, JSON fits, plots). Generated run data is not committed.
+
+## Density study OSRM spot-checks (research tool)
+
+`density_osrm_check.py` runs replicate 0's straight-line K* fleet once on real roads for chosen levels (1x, 4x, 8x in
+phase 3b) and writes `density_study_osrm/osrm_spot_checks.csv`: whether the bar is still met, the slack, waits, completion,
+utilization, empty share, kilometres per trip and mean pickup distance, next to the straight-line numbers. It is not a
+search. The OSRM server (default `http://127.0.0.1:5000`) must already be up; the script only checks it and stops with a
+message if it is down, and never starts one. The settings are `density_study_settings.toml` with `routing = "osrm"` and an
+`[osrm]` block; the route cache is a copy. Each run is watched through the simulator's progress line and stopped if the
+elapsed time or the projection passes 1,800 s, with an optional fallback level (`--fallback 8:2`).
+
+```
+python3 benchmarks/density_osrm_check.py --binary rhs --ladder LADDER --search REPLICATE0_WORK --work WORK \
+    --multiples 1 4 8 --fallback 8:2 --metadata METADATA.json --cache CACHE_COPY.jsonl --csv osrm_spot_checks.csv
+```
+
+## Density study synthetic city (research tool, design B5)
+
+`density_synthetic.py` builds a ladder on a uniform square of Austin's area (2,088 km2) instead of Austin's clustered
+geography, to separate the edge and geography effect from the density effect. Arrivals are an inhomogeneous Poisson process
+with the Austin window's five-minute time profile at the level's rate (so the request count is Poisson, not fixed);
+origins are uniform; each destination is drawn at a trip length from the 101 quantiles of Austin's trip lengths in a
+uniform direction and redrawn until inside the square. Supply shifts have Austin-quantile durations, overlap the window by
+at least five minutes, and start uniformly; the fleet order is a seeded shuffle and the ramp is the existing `ramp_supply`.
+The profile (`density_synthetic_profile.json`) is extracted once from the raw data with `--extract-profile`.
+
+```
+python3 benchmarks/density_synthetic.py --out LADDER --supply-multiple 16
+python3 benchmarks/density_replicate_run.py --binary rhs --ladder LADDER --work WORK --reference AUSTIN_REPLICATE0_WORK \
+    --first-replicate 0 --replicates-per-level 3 --start-cars-per-request 0.125=4.1 0.25=2.3 0.5=1.2 1=0.66 2=0.45 4=0.33 8=0.28
+python3 benchmarks/density_aggregate.py --work WORK --ladder LADDER --out RESULTS --refresh-metrics
+python3 benchmarks/density_edge_effect.py --austin-levels A/density_level_summary.csv --synthetic-levels RESULTS/density_level_summary.csv \
+    --austin-fits A/density_fits.json --synthetic-fits S/density_fits.json --out OUT
+```
+
+`density_edge_effect.py` puts the two cities side by side per level (K*, cars per request, utilization, cars per 1,000
+requests/h) and for the fits, with a two-panel plot. Committed results: `benchmarks/density_study_synthetic/`.
 

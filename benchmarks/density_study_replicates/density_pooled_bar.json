@@ -2,8 +2,9 @@
  "0.125": {
   "cars_per_request": 1.0273,
   "low": 0.7551,
-  "high": 1.0273,
-  "bootstrap_resamples_without_answer": 155,
+  "high": null,
+  "high_censored": true,
+  "never_pass_share": 0.155,
   "replicates": [
    0,
    1,
@@ -14,19 +15,34 @@
    6,
    7
   ],
-  "grid_top": 1.1095
+  "grid_top": 1.3976,
+  "at_answer": {
+   "completed_trips": 996,
+   "completion": 0.996,
+   "median_wait": 156,
+   "p90_wait": 416,
+   "capped_replicates": []
+  }
  },
  "0.25": {
   "cars_per_request": 0.555,
   "low": 0.4758,
   "high": 0.5994,
-  "bootstrap_resamples_without_answer": 0,
+  "high_censored": false,
+  "never_pass_share": 0.0,
   "replicates": [
    0,
    1,
    2,
    3
   ],
-  "grid_top": 1.1095
+  "grid_top": 1.2941,
+  "at_answer": {
+   "completed_trips": 995,
+   "completion": 0.995,
+   "median_wait": 175,
+   "p90_wait": 471,
+   "capped_replicates": []
+  }
  }
 }

@@ -51,8 +51,12 @@ class RunnerTests(unittest.TestCase):
 
     def test_projection_scales_by_the_observed_ratio_but_never_below_one(self):
         self.assertEqual(runner.projected_total(10, 100), 110)
-        self.assertEqual(runner.projected_total(10, 100, expected_done=50, actual_done=100), 210)
-        self.assertEqual(runner.projected_total(10, 100, expected_done=50, actual_done=25), 110)
+        self.assertEqual(runner.projected_total(10, 100, expected_done=100, actual_done=200), 210)
+        self.assertEqual(runner.projected_total(10, 100, expected_done=100, actual_done=50), 110)
+
+    def test_projection_ignores_the_ratio_until_enough_work_is_done(self):
+        self.assertEqual(runner.projected_total(10, 100, expected_done=0.3, actual_done=1.7), 110)
+        self.assertEqual(runner.projected_total(10, 100, expected_done=59, actual_done=590), 110)
 
     def run_budget(self, budget, actual_factor=1.0):
         cells = [(1.0, 1), (1.0, 2), (4.0, 1), (4.0, 2)]
@@ -162,7 +166,7 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(agg.bootstrap_pooled(grid, [0, 1, 2, 3], draws=50), agg.bootstrap_pooled(grid, [0, 1, 2, 3], draws=50))
 
     def test_level_rows_count_reached_replicates_and_leave_out_the_rest(self):
-        rows = [{"multiple": 1.0, "replicate": r, "requests_per_hour": 500.0, "k_star": k, "cars_per_request": (k or 0) / 1000}
+        rows = [{"multiple": 1.0, "replicate": r, "requests_per_hour": 500.0, "k_star": k, "cars_per_request": (k or 0) / 1000, "master_cars_per_request": 1.0}
                 | {"runs": 5} | {f"{w}_{n}": None for w in ("full", "steady") for n in agg.METRIC_KEYS} for r, k in enumerate([300, 330, None])]
         level = agg.level_rows([], rows)[0]
         self.assertEqual((level["replicates"], level["replicates_reached"]), (3, 2))
