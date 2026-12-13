@@ -100,6 +100,8 @@ def level_row(folder, search_folder, ladder_folder, old_by_multiple, provenance,
     for name, values in (("osrm", osrm), ("straight_line", straight)):
         for key, value in values.items():
             row[f"{name}_{key}"] = value
+            if name == "osrm" and key == "binding" and run:
+                row["osrm_bar_outcome"] = "meets the bar on roads" if check.get("meets_bar") else "misses the bar on roads"
     row.update({"median_wait_gap_seconds_osrm_minus_straight_line": gap(osrm["median_wait_seconds"], straight["median_wait_seconds"]),
                 "p90_wait_gap_seconds_osrm_minus_straight_line": gap(osrm["p90_wait_seconds"], straight["p90_wait_seconds"]),
                 "completion_gap_percentage_points": gap(osrm["completion_percent"], straight["completion_percent"])})
@@ -145,7 +147,7 @@ def main():
     text = Path(a.settings).read_bytes()
     lines = text.decode().splitlines()
     value = lambda name: next(l.split("=", 1)[1].strip().strip('"') for l in lines if l.split("=")[0].strip() == name)
-    provenance = {"main_commit": a.commit, "settings_sha256": None, "straight_line_settings_sha256": None,
+    provenance = {"main_commit": a.commit[:7], "settings_sha256": None, "straight_line_settings_sha256": None,
                   "settings_file_sha256": hashlib.sha256(text).hexdigest(), "reassignment_enabled": value("reassignment_enabled") == "true",
                   "reassignment_mode": REASSIGNMENT_MODE, "routing": "osrm", "osrm_dataset_sha256": None}
     old = {float(r["multiple"]): r for r in read(a.old)}

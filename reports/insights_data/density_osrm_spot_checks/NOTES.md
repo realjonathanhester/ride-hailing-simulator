@@ -19,6 +19,11 @@ Descriptive only. No significance claims, no public claims. One replicate per le
 - Road and straight-line columns side by side for the same fleet: completion and cancellation (percent of requests), median and p90 wait,
   slack and binding term, and utilization, empty share, kilometres per trip and trips per vehicle-hour for the steady and full windows
   (steady: first request + 1,200 s to the last request; full: the whole run), plus mean pickup distance.
+- `osrm_bar_outcome` says whether the road run meets the bar or misses it (`meets_bar_on_roads` in words). `osrm_binding` names the bar
+  term with the largest slack: the limit that is tightest for that run. It is not a failure by itself: at 8x it is `median`, yet the run
+  meets the bar (road slack -0.116). Whether the bar is met is the sign of the slack (positive misses, zero or negative meets), or the
+  `osrm_bar_outcome` column.
+- `main_commit` is the short commit (7 characters), as in the density ladder CSVs of #64.
 - `median_wait_gap_seconds_osrm_minus_straight_line`, `p90_wait_gap_seconds_osrm_minus_straight_line`, `completion_gap_percentage_points`.
 - `old_*_reassignment_on`: the committed reassignment-on spot-checks (`benchmarks/density_study_osrm/osrm_spot_checks.csv`), which used
   the reassignment-on K* of the same replicate (318, 999, 1973), so the fleets differ slightly at 4x and 8x. Counts are the trailing columns.
