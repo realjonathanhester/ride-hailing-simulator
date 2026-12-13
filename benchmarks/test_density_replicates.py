@@ -173,6 +173,7 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual((level["min_k_star"], level["max_k_star"]), (300, 330))
         self.assertAlmostEqual(level["geometric_mean_k_star"], math.sqrt(300 * 330), places=1)
 
+    @unittest.skipIf(fits is None, "scipy, numpy or matplotlib not installed")
     def test_markdown_table_has_one_line_per_level(self):
         rows = synthetic_rows()
         for r in rows:
