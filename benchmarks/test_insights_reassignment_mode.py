@@ -6,7 +6,7 @@ import unittest
 
 import insights_reassignment_mode as insights
 
-PROVENANCE = {"main_commit": "3cfeec3", "settings_sha256": None, "matching_config_sha256": None, "settings_file_sha256": "file",
+PROVENANCE = {"main_commit": "7cc77d7", "settings_sha256": None, "matching_config_sha256": None, "settings_file_sha256": "file",
               "reassignment_enabled": None, "reassignment_mode": None, "routing": "straight_line"}
 
 

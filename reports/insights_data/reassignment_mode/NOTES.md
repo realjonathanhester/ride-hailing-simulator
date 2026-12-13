@@ -47,7 +47,7 @@ Descriptive only. No significance claims, no public claims.
 | 4× | new_car_only | 99.90 (99.85–99.95) | 181 (175–187) | 533 (521–544) | 3 | 179 | 5.71 | 9.35 | 2.29× | 1.83× |
 | 4× | off | 99.91 (99.83–99.97) | 183 (177–186) | 545 (542–550) | 3 | 0 | 3.16 | 6.72 | 4.12× | 2.55× |
 
-- **Completion** is 99.6% or above for every mode at every level. The bar (completion at least 99.5%, median at most 224 s, p90 at most
+- **Completion** is 99.6% or above in the level means for every mode at every level; 4 of the 27 individual runs are at 99.5%, which still meets the bar. The bar (completion at least 99.5%, median at most 224 s, p90 at most
   550 s) is met by all 27 runs.
 - **Waits.** In the level means the median wait moves by at most 10 s between modes; single replicates move more (1x replicate 2: 199 s with `re_decide_all`, 220 s with `new_car_only`). The p90 is higher without the full re-decision: at 4x it is 519 s
   (`re_decide_all`), 533 s (`new_car_only`) and 545 s (`off`), and at 1x 486, 513, 516 s. At 1/4x the differences are 6 to 14 s and the
