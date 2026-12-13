@@ -37,31 +37,49 @@ func (cy *cycle) generate(r model.RequestView, current string) []*Candidate {
 	usable := func(car model.SupplyView) bool {
 		return car.SupplyID != current && car.NumAvailableSeats >= r.NumRequestedSeats
 	}
-	openNear, busyNear := cy.carGrid.near(p, c.CandidateRadiusMeters), cy.availabilityGrid.near(p, c.CandidateRadiusMeters)
+	radius := c.CandidateRadiusMeters
+	cosP := routing.CosLatitude(p)
+	openNearest, busyNearest := newNearestDistances(c.OpenCandidateLimit, radius), newNearestDistances(c.BusyCandidateLimit, radius)
+	visitOpen := func(indexes []int) {
+		for _, i := range indexes {
+			car := cy.supplies[i]
+			if usable(car) && cy.isOpen(car) {
+				if d := routing.HaversineMetersWithCosines(car.Location, p, cy.locationCos(i), cosP); d <= radius {
+					open = append(open, ranked{i, d})
+					openNearest.add(d)
+				}
+			}
+		}
+	}
+	visitBusy := func(indexes []int) {
+		for _, i := range indexes {
+			car := cy.supplies[i]
+			if !usable(car) {
+				continue
+			}
+			if _, from, ok := cy.forwardEligible(car); ok {
+				if d := routing.HaversineMetersWithCosines(from, p, cy.availabilityCos(i, from), cosP); d <= radius {
+					busy = append(busy, ranked{i, d})
+					busyNearest.add(d)
+				}
+			}
+		}
+	}
 	if current != "" && cy.reassignOnlyCar != "" {
 		// new_car_only: the one car that just came online, found by supply_id.
-		openNear, busyNear = nil, nil
 		if i, ok := cy.supplyIndex(cy.reassignOnlyCar); ok {
-			openNear, busyNear = []int{i}, []int{i}
+			visitOpen([]int{i})
+			visitBusy([]int{i})
 		}
-	}
-	for _, i := range openNear {
-		car := cy.supplies[i]
-		if usable(car) && cy.isOpen(car) {
-			if d := routing.HaversineMeters(car.Location, p); d <= c.CandidateRadiusMeters {
-				open = append(open, ranked{i, d})
-			}
+	} else {
+		// Search outward ring by ring until no unseen car can be among the
+		// nearest limit (or within the radius). The sort below then picks
+		// exactly what sorting every car within the radius would.
+		if c.OpenCandidateLimit > 0 {
+			cy.carGrid.rings(p, openNearest.bound, visitOpen)
 		}
-	}
-	for _, i := range busyNear {
-		car := cy.supplies[i]
-		if !usable(car) {
-			continue
-		}
-		if _, from, ok := cy.forwardEligible(car); ok {
-			if d := routing.HaversineMeters(from, p); d <= c.CandidateRadiusMeters {
-				busy = append(busy, ranked{i, d})
-			}
+		if c.BusyCandidateLimit > 0 {
+			cy.availabilityGrid.rings(p, busyNearest.bound, visitBusy)
 		}
 	}
 	var out []*Candidate
@@ -100,6 +118,59 @@ func (cy *cycle) generate(r model.RequestView, current string) []*Candidate {
 		}
 	}
 	return out
+}
+
+// nearestDistances tracks the limit smallest distances seen. bound is the
+// largest distance an unseen car could have and still be kept: the radius,
+// or, once limit cars are found, the limit-th smallest distance (a car at
+// exactly that distance can still win the supply_id tie-break).
+type nearestDistances struct {
+	limit  int
+	radius int64
+	best   []int64 // ascending, at most limit long
+}
+
+func newNearestDistances(limit int, radius int64) *nearestDistances {
+	return &nearestDistances{limit: limit, radius: radius, best: make([]int64, 0, max(limit, 0))}
+}
+
+func (n *nearestDistances) add(d int64) {
+	if n.limit <= 0 || (len(n.best) == n.limit && d >= n.best[n.limit-1]) {
+		return
+	}
+	if len(n.best) < n.limit {
+		n.best = append(n.best, d)
+	} else {
+		n.best[n.limit-1] = d
+	}
+	for j := len(n.best) - 1; j > 0 && n.best[j] < n.best[j-1]; j-- {
+		n.best[j], n.best[j-1] = n.best[j-1], n.best[j]
+	}
+}
+
+func (n *nearestDistances) bound() int64 {
+	if n.limit > 0 && len(n.best) == n.limit {
+		return min(n.radius, n.best[n.limit-1])
+	}
+	return n.radius
+}
+
+// locationCos is the cosine of car i's latitude, computed once per cycle.
+func (cy *cycle) locationCos(i int) float64 {
+	if cy.carCos[i] == 0 { // zero only when unset (or at a pole, where it is recomputed)
+		cy.carCos[i] = routing.CosLatitude(cy.supplies[i].Location)
+	}
+	return cy.carCos[i]
+}
+
+// availabilityCos is the cosine of the latitude car i frees up at, computed
+// once per cycle; from is fixed for the cycle (availability reads the car's
+// input plan).
+func (cy *cycle) availabilityCos(i int, from model.Location) float64 {
+	if cy.fromCos[i] == 0 {
+		cy.fromCos[i] = routing.CosLatitude(from)
+	}
+	return cy.fromCos[i]
 }
 
 // supplyIndex is the position of a car in cy.supplies (sorted by supply_id).
