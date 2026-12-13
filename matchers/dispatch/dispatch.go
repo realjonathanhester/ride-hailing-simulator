@@ -75,6 +75,9 @@ type cycle struct {
 	carGrid          *grid
 	availabilityGrid *grid
 	requestGrid      *grid
+	// carCos and fromCos cache the cosine of each car's latitude and of its
+	// availability location's latitude (0 until first used).
+	carCos, fromCos []float64
 	// reassignOnlyCar, when set, limits the candidates of an already assigned
 	// request to this one car (new_car_only on supply_online).
 	reassignOnlyCar string
@@ -173,6 +176,7 @@ func (m *Matcher) newCycle(in model.MatchInput) *cycle {
 		}
 	}
 	cy.supplies = append([]model.SupplyView(nil), in.Supplies...)
+	cy.carCos, cy.fromCos = make([]float64, len(cy.supplies)), make([]float64, len(cy.supplies))
 	sort.Slice(cy.supplies, func(i, j int) bool { return cy.supplies[i].SupplyID < cy.supplies[j].SupplyID })
 	for i, s := range cy.supplies {
 		cy.byID[s.SupplyID] = s

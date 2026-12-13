@@ -33,6 +33,25 @@ func HaversineMeters(a, b model.Location) int64 {
 	return int64(math.Round(2 * EarthRadiusMeters * math.Asin(math.Min(1, math.Sqrt(h)))))
 }
 
+// HaversineMetersWithCosines returns exactly HaversineMeters(a, b) when
+// cosA and cosB are math.Cos(a.Lat*math.Pi/180) and math.Cos(b.Lat*math.Pi/180),
+// so callers can compute each cosine once and reuse it. It evaluates the same
+// expression in the same order; routing tests check that the two are bit-equal.
+func HaversineMetersWithCosines(a, b model.Location, cosA, cosB float64) int64 {
+	toRadians := math.Pi / 180
+	dLat := (b.Lat - a.Lat) * toRadians
+	dLng := (b.Lng - a.Lng) * toRadians
+	sinLat, sinLng := math.Sin(dLat/2), math.Sin(dLng/2)
+	h := sinLat*sinLat + cosA*cosB*sinLng*sinLng
+	return int64(math.Round(2 * EarthRadiusMeters * math.Asin(math.Min(1, math.Sqrt(h)))))
+}
+
+// CosLatitude is the cosine HaversineMetersWithCosines expects for a point.
+func CosLatitude(l model.Location) float64 {
+	toRadians := math.Pi / 180
+	return math.Cos(l.Lat * toRadians)
+}
+
 // Route returns one single-segment leg per consecutive pair of points.
 func (r *StraightLine) Route(start model.Location, waypoints []model.Location, departAt int64) ([]model.Leg, error) {
 	legs := make([]model.Leg, 0, len(waypoints))
