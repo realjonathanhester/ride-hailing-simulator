@@ -184,5 +184,5 @@ routing = "osrm"
 url = "$URL"
 profile = "car"
 dataset_metadata_path = "$META"
-# cache_path = "osrm_cache.jsonl"   # optional: rerun without OSRM
+# cache_path = "osrm_cache.jsonl"   # optional: reuse earlier routes; the server must still be up
 TOML

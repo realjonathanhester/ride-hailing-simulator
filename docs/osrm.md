@@ -1,6 +1,6 @@
 # Real roads (OSRM)
 
-The default router drives straight lines. For real roads, run an [OSRM](https://project-osrm.org/) server; the setup script does it with Docker (the only requirement) and needs a few minutes and about 2 GB of RAM for Austin:
+The default router is OSRM, which drives real roads; straight-line routing is used only with `routing = "straight_line"`. Run the [OSRM](https://project-osrm.org/) server with the setup script, which does it with Docker (the only requirement) and needs a few minutes and about 2 GB of RAM for Austin:
 
 ```sh
 scripts/osrm_setup.sh --region austin
@@ -15,7 +15,7 @@ routing = "osrm"
 [osrm]
 url = "http://127.0.0.1:5000"
 dataset_metadata_path = ".osrm-data/austin/metadata.json"
-cache_path = "osrm_cache.jsonl"   # optional: lets a rerun go without the server
+cache_path = "osrm_cache.jsonl"   # optional: reuses earlier routes, but the server must still be up
 ```
 
 `OSRM_URL=http://127.0.0.1:5000 go test ./routing/osrm/` also runs a check against the real server. Stop it with `docker rm -f rhs-osrm-austin`.
