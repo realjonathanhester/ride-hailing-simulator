@@ -240,7 +240,7 @@ func (r *Router) legs(start model.Location, waypoints []model.Location, withGeom
 	}
 	r.mu.Unlock()
 	if err := r.ensureCosts(pairs, r.costs); err != nil {
-		return nil, err
+		return nil, r.recordFailure(err)
 	}
 	legs := make([]model.Leg, len(waypoints))
 	from0 := start
@@ -291,7 +291,10 @@ func (r *Router) Prefetch(sources, destinations []model.Location, departAt int64
 	}
 	r.prefetched = next
 	r.mu.Unlock()
-	return r.recordFailure(r.ensureCosts(pairs, next))
+	// A prefetch failure is not recorded: prefetched pairs are only candidates,
+	// and most are never used. If a leg later needs a pair the prefetch could
+	// not supply, legs asks for it again and records the failure then.
+	return r.ensureCosts(pairs, next)
 }
 
 // ensureCosts fetches every pair in neither r.costs nor target into
@@ -347,7 +350,7 @@ func (r *Router) ensureCosts(pairs []pair, target map[pair]cost) error {
 		}(k, c)
 	}
 	wg.Wait()
-	return r.recordFailure(errors.Join(errs...))
+	return errors.Join(errs...)
 }
 
 // recordFailure remembers the first error that stopped OSRM from supplying a

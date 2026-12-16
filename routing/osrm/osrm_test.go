@@ -32,6 +32,8 @@ type fakeOSRM struct {
 	mu       sync.Mutex
 	requests map[string]int
 	nullPair bool
+	// nullTo, when set, makes only the pairs that end at this point unroutable.
+	nullTo *model.Location
 }
 
 func coordinates(path string) []model.Location {
@@ -86,7 +88,7 @@ func (f *fakeOSRM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var durationRow, distanceRow []*float64
 			for _, j := range indexes(query(r, "destinations")) {
 				duration, distance := fakeDuration(points[i], points[j]), fakeDuration(points[i], points[j])*10
-				if f.nullPair {
+				if f.nullPair || (f.nullTo != nil && toPoint(points[j]) == toPoint(*f.nullTo)) {
 					durationRow, distanceRow = append(durationRow, nil), append(distanceRow, nil)
 					continue
 				}
@@ -349,4 +351,35 @@ func TestAgainstRealOSRM(t *testing.T) {
 	assertEquals(t, legs[0].DurationSeconds > 60, true)
 	assertEquals(t, legs[0].DistanceMeters > 3000, true)
 	assertEquals(t, len(legs[1].Segments[0].Polyline) > 2, true)
+}
+
+func TestPrefetchMissForAnUnusedPairDoesNotStopTheRun(t *testing.T) {
+	fake, server := startFake(t)
+	fake.nullTo = &university
+	r := newRouter(t, Options{URL: server.URL})
+
+	err := r.Prefetch([]model.Location{capitol}, []model.Location{zilker, university}, 0)
+	assertEquals(t, err != nil, true)
+	assertEquals(t, r.RoutingFailure(), nil)
+
+	// Only capitol -> zilker is used afterwards, so the run carries on.
+	_, err = r.Estimate(capitol, []model.Location{zilker}, 0)
+	assertEquals(t, err, nil)
+	_, err = r.Route(capitol, []model.Location{zilker}, 0)
+	assertEquals(t, err, nil)
+	assertEquals(t, r.RoutingFailure(), nil)
+}
+
+func TestPrefetchMissForAPairUsedLaterStopsTheRun(t *testing.T) {
+	fake, server := startFake(t)
+	fake.nullTo = &university
+	r := newRouter(t, Options{URL: server.URL})
+
+	err := r.Prefetch([]model.Location{capitol}, []model.Location{zilker, university}, 0)
+	assertEquals(t, err != nil, true)
+	assertEquals(t, r.RoutingFailure(), nil)
+
+	_, err = r.Estimate(capitol, []model.Location{university}, 0)
+	assertEquals(t, err != nil, true)
+	assertEquals(t, r.RoutingFailure() != nil, true)
 }

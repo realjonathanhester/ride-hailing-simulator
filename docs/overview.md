@@ -113,7 +113,7 @@ supply_path = "supply.csv"
 output_directory = "out"
 ```
 
-Built-in hooks: `routing = "straight_line"` (haversine distance, constant `average_speed_meters_per_second`) and `matching = "greedy_nearest_eta"` (also registered as `reference_test_matcher`).
+Built-in hooks: `routing = "osrm"` (real roads, the default) or `routing = "straight_line"` (haversine distance, constant `average_speed_meters_per_second`), and `matching = "greedy_nearest_eta"` (also registered as `reference_test_matcher`).
 
 Run the component tests with `go test ./...`.
 
@@ -124,7 +124,7 @@ Run the component tests with `go test ./...`.
 | `cmd/rhs` | Command-line entry point |
 | `model` | Shared records and the hook and plugin interfaces |
 | `simulator` | Discrete-event core, plan validation and outputs |
-| `routing` | Straight-line router; `routing/osrm` real-road router |
+| `routing` | `routing/osrm` real-road router (the default); straight-line router (only when set explicitly) |
 | `scripts` | `osrm_setup.sh` (OSRM map and server) |
 | `matching` | Greedy nearest-ETA matcher |
 | `plugins/csvio`, `plugins/tomlsettings` | Default CSV readers and writer, TOML settings reader |
