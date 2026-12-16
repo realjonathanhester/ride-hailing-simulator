@@ -374,6 +374,11 @@ func (s *Simulator) Run(requests []model.Request, supplies []model.Supply) (*Res
 			s.activity++
 		}
 		s.apply(e)
+		if failure, ok := s.router.(interface{ RoutingFailure() error }); ok {
+			if err := failure.RoutingFailure(); err != nil {
+				return nil, fmt.Errorf("routing failed, so the run stopped: %w", err)
+			}
+		}
 		if e.kind == eventBatchTick {
 			s.ticksSeen++
 			s.activityAtTick = s.activity

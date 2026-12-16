@@ -232,13 +232,13 @@ func TestCoordinatesAreRoundedToOneMeterForCaching(t *testing.T) {
 	assertEquals(t, fake.count("route"), 1)
 }
 
-func TestCacheFileReplaysARunWithoutTheServer(t *testing.T) {
-	_, server := startFake(t)
+func TestCacheFileIsReusedWhenTheServerIsUp(t *testing.T) {
+	fake, server := startFake(t)
 	cache := filepath.Join(t.TempDir(), "cache.jsonl")
 	first := newRouter(t, Options{URL: server.URL, CachePath: cache})
 	want, _ := first.Route(capitol, []model.Location{zilker, university}, 0)
 	first.Close()
-	server.Close()
+	tables, routes := fake.count("table"), fake.count("route")
 
 	second := newRouter(t, Options{URL: server.URL, CachePath: cache})
 	got, err := second.Route(capitol, []model.Location{zilker, university}, 0)
@@ -247,20 +247,34 @@ func TestCacheFileReplaysARunWithoutTheServer(t *testing.T) {
 	assertEquals(t, got[0].DurationSeconds, want[0].DurationSeconds)
 	assertEquals(t, got[1].DistanceMeters, want[1].DistanceMeters)
 	assertEquals(t, polyline.Encode(got[1].Segments[0].Polyline), polyline.Encode(want[1].Segments[0].Polyline))
+	assertEquals(t, fake.count("table"), tables)
+	assertEquals(t, fake.count("route"), routes)
 }
 
-func TestCacheMissWithoutTheServerIsAnError(t *testing.T) {
+func TestServerDownIsAnErrorEvenWhenTheCacheHasTheRoute(t *testing.T) {
 	_, server := startFake(t)
 	cache := filepath.Join(t.TempDir(), "cache.jsonl")
 	first := newRouter(t, Options{URL: server.URL, CachePath: cache})
-	first.Route(capitol, []model.Location{zilker}, 0)
+	first.Route(capitol, []model.Location{zilker, university}, 0)
 	first.Close()
 	server.Close()
 
-	second := newRouter(t, Options{URL: server.URL, CachePath: cache})
-	_, err := second.Route(capitol, []model.Location{university}, 0)
+	_, err := New(Options{URL: server.URL, CachePath: cache})
 
-	assertEquals(t, err != nil && strings.Contains(err.Error(), "not in cache"), true)
+	assertEquals(t, err != nil && strings.Contains(err.Error(), "no OSRM server at "+server.URL), true)
+	assertEquals(t, err != nil && strings.Contains(err.Error(), "cannot stand in for it"), true)
+}
+
+func TestRoutingFailureRemembersTheFirstUnsuppliedRoute(t *testing.T) {
+	fake, server := startFake(t)
+	fake.nullPair = true
+	r := newRouter(t, Options{URL: server.URL})
+
+	assertEquals(t, r.RoutingFailure(), nil)
+	_, err := r.Estimate(capitol, []model.Location{zilker}, 0)
+
+	assertEquals(t, err != nil, true)
+	assertEquals(t, r.RoutingFailure() != nil && r.RoutingFailure().Error() == err.Error(), true)
 }
 
 func TestCacheForAnotherDatasetIsRejected(t *testing.T) {

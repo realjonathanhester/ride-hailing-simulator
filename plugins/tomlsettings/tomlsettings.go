@@ -82,7 +82,7 @@ func (r Reader) ReadSettings() (model.Settings, error) {
 		StopWhenRequestsResolved:      true,
 		MatchingHook:                  orDefault(f.Hooks.Matching, "greedy_nearest_eta"),
 		MatchingConfigPath:            f.Hooks.MatchingConfig,
-		RoutingHook:                   orDefault(f.Hooks.Routing, "straight_line"),
+		RoutingHook:                   orDefault(f.Hooks.Routing, "osrm"),
 		OSRM: model.OSRMSettings{
 			URL: rt.URL, Profile: rt.Profile, CachePath: rt.CachePath, DatasetMetadataPath: rt.DatasetMetadataPath,
 			DatasetName: rt.DatasetName, DatasetDate: rt.DatasetDate, DatasetSHA256: rt.DatasetSHA256,

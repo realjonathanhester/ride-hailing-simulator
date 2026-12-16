@@ -77,7 +77,6 @@ type cost struct {
 type Router struct {
 	opts       Options
 	version    string
-	offline    bool
 	mu         sync.Mutex
 	costs      map[pair]cost // pairs a leg has used, kept for the whole run
 	prefetched map[pair]cost // pairs from the latest Prefetch call
@@ -92,6 +91,8 @@ type Router struct {
 	cacheHits atomic.Int64
 	// cacheMisses counts pairs that needed a new HTTP request.
 	cacheMisses atomic.Int64
+	muFailure   sync.Mutex
+	failure     error // the first route OSRM could not supply
 }
 
 func round5(v float64) int64 { return int64(math.Round(v * 1e5)) }
@@ -111,10 +112,10 @@ func formatE5(v int64) string {
 	return strconv.FormatFloat(float64(v)/1e5, 'f', 5, 64)
 }
 
-// New checks that OSRM answers (failing fast with a clear error), loads the
-// cache file if any and returns the router. If OSRM is unreachable but the
-// cache file has entries, the router runs from the cache alone and fails on
-// any pair it doesn't hold.
+// New checks that OSRM answers, loads the cache file if any and returns the
+// router. If OSRM does not answer, New fails with a clear error, even when
+// the cache file has entries: the cache may hold a pair's cost without its
+// road shape, and a run must never continue on routes it cannot supply.
 func New(opts Options) (*Router, error) {
 	if opts.URL == "" {
 		opts.URL = DefaultURL
@@ -133,11 +134,10 @@ func New(opts Options) (*Router, error) {
 		}
 	}
 	if err := r.healthCheck(); err != nil {
-		if len(r.costs) == 0 {
-			return nil, fmt.Errorf("osrm: no OSRM server at %s (%v); start one with scripts/osrm_setup.sh or set [osrm] url", opts.URL, err)
+		if len(r.costs) > 0 {
+			return nil, fmt.Errorf("osrm: no OSRM server at %s (%v); the cache %s cannot stand in for it, because it may lack road shapes; start one with scripts/osrm_setup.sh or set [osrm] url", opts.URL, err, opts.CachePath)
 		}
-		fmt.Fprintf(os.Stderr, "rhs: osrm: server at %s unreachable (%v); routing from cache %s only\n", opts.URL, err, opts.CachePath)
-		r.offline = true
+		return nil, fmt.Errorf("osrm: no OSRM server at %s (%v); start one with scripts/osrm_setup.sh or set [osrm] url", opts.URL, err)
 	}
 	if opts.CachePath != "" {
 		f, err := os.OpenFile(opts.CachePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -258,7 +258,7 @@ func (r *Router) legs(start model.Location, waypoints []model.Location, withGeom
 		if withGeometry {
 			shape, err := r.geometry(p)
 			if err != nil {
-				return nil, err
+				return nil, r.recordFailure(err)
 			}
 			// Start and end the line exactly on the stops, so a car never
 			// jumps between a stop and OSRM's snapped road position.
@@ -291,7 +291,7 @@ func (r *Router) Prefetch(sources, destinations []model.Location, departAt int64
 	}
 	r.prefetched = next
 	r.mu.Unlock()
-	return r.ensureCosts(pairs, next)
+	return r.recordFailure(r.ensureCosts(pairs, next))
 }
 
 // ensureCosts fetches every pair in neither r.costs nor target into
@@ -321,11 +321,6 @@ func (r *Router) ensureCosts(pairs []pair, target map[pair]cost) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	if r.offline {
-		for p := range missing {
-			return fmt.Errorf("osrm: pair %s -> %s is not in cache %s and the server is unreachable", p.from.coordinate(), p.to.coordinate(), r.opts.CachePath)
-		}
-	}
 	sourceSet, destSet := map[point]bool{}, map[point]bool{}
 	for p := range missing {
 		sourceSet[p.from], destSet[p.to] = true, true
@@ -352,7 +347,30 @@ func (r *Router) ensureCosts(pairs []pair, target map[pair]cost) error {
 		}(k, c)
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return r.recordFailure(errors.Join(errs...))
+}
+
+// recordFailure remembers the first error that stopped OSRM from supplying a
+// route and returns it. Callers such as the matcher may treat a routing error
+// as a skipped candidate or a rejected plan, so the simulator asks
+// RoutingFailure after every event and stops the run with this error.
+func (r *Router) recordFailure(err error) error {
+	if err != nil {
+		r.muFailure.Lock()
+		if r.failure == nil {
+			r.failure = err
+		}
+		r.muFailure.Unlock()
+	}
+	return err
+}
+
+// RoutingFailure returns the first route OSRM could not supply during the
+// run, or nil.
+func (r *Router) RoutingFailure() error {
+	r.muFailure.Lock()
+	defer r.muFailure.Unlock()
+	return r.failure
 }
 
 func sortedPoints(set map[point]bool) []point {
@@ -473,9 +491,6 @@ func (r *Router) geometry(p pair) ([]model.Location, error) {
 		return shape, nil
 	}
 	r.cacheMisses.Add(1)
-	if r.offline {
-		return nil, fmt.Errorf("osrm: route %s -> %s is not in cache %s and the server is unreachable", p.from.coordinate(), p.to.coordinate(), r.opts.CachePath)
-	}
 	var parsed struct {
 		Routes []struct {
 			Geometry string `json:"geometry"`
