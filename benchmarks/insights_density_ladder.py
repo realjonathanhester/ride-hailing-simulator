@@ -236,7 +236,11 @@ def rate_run_rows(results, config, provenance):
             completed, canceled = probe.get("completed"), probe.get("canceled")
             row = dict(provenance)
             row.update({"requests_per_minute": rate, "multiple": float(result["multiple"]), "replicate": int(result["replicate"]),
-                        "run": index, "k": probe["k"], "is_k_star": probe["k"] == result["k_star"],
+                        "replicate_status": result.get("status", "searched"), "replicate_converged": bool(result.get("converged")),
+                        "replicate_k_star": result.get("k_star") if result.get("status", "searched") in ("searched", "cap_unconverged") else None,
+                        "replicate_k_star_bound": result.get("k_star_bound"),
+                        "replicate_non_monotone": bool(result.get("non_monotone")),
+                        "run": index, "k": probe["k"], "is_k_star": result.get("k_star") is not None and probe["k"] == result["k_star"],
                         "is_warm_start": index == 1, "meets_bar": probe["feasible"], "binding": probe["binding"],
                         "slack": round(probe["slack"], 6) if probe["slack"] is not None and math.isfinite(probe["slack"]) else probe["slack"],
                         "completion_percent": round(100 * completed / requests, 3) if completed is not None else None,
@@ -248,6 +252,16 @@ def rate_run_rows(results, config, provenance):
     return rows
 
 
+def replicate_label(result):
+    """"<replicate>:<K*>" for a searched and converged replicate, otherwise "<replicate>:<status>"."""
+    if result.get("k_star") and result.get("status", "searched") == "searched" and result.get("converged", True):
+        return f"{result['replicate']}:{result['k_star']}"
+    status = result.get("status", "searched")
+    if result.get("k_star") and status == "cap_unconverged":
+        return f"{result['replicate']}:cap_unconverged({result['k_star']})"
+    return f"{result['replicate']}:{status}"
+
+
 def rate_level_rows(results, config, provenance):
     rows = []
     for level in config.levels:
@@ -255,7 +269,8 @@ def rate_level_rows(results, config, provenance):
         cells = [r for r in results if abs(float(r["multiple"]) - multiple) < 1e-9]
         if not cells:
             continue
-        stars = [r for r in cells if r.get("k_star")]
+        # only replicates that searched and converged count toward K*; the others are listed by status
+        stars = [r for r in cells if r.get("k_star") and r.get("status", "searched") == "searched" and r.get("converged", True)]
         ks = [r["k_star"] for r in stars]
         at_star = [next((p for p in r["probes"] if p["k"] == r["k_star"]), None) for r in stars]
         at_star = [p for p in at_star if p]
@@ -270,7 +285,11 @@ def rate_level_rows(results, config, provenance):
                     "k_star_geometric_mean": geometric_mean(ks), "k_star_min": min(ks) if ks else None,
                     "k_star_max": max(ks) if ks else None,
                     "k_star_spread_percent": round(100 * (max(ks) - min(ks)) / geometric_mean(ks), 2) if len(ks) > 1 else None,
-                    "k_star_by_replicate": " ".join(f"{r['replicate']}:{r['k_star'] if r.get('k_star') else r.get('status')}" for r in cells),
+                    "k_star_by_replicate": " ".join(replicate_label(r) for r in cells),
+                    "converged_by_replicate": " ".join(f"{r['replicate']}:{'true' if r.get('converged') else 'false'}" for r in cells),
+                    "status_by_replicate": " ".join(f"{r['replicate']}:{r.get('status', 'searched')}" for r in cells),
+                    "k_star_bound_by_replicate": " ".join(f"{r['replicate']}:{r['k_star_bound']}" for r in cells if r.get("k_star_bound")),
+                    "non_monotone_by_replicate": " ".join(f"{r['replicate']}:{'true' if r.get('non_monotone') else 'false'}" for r in cells),
                     "mean_completion_percent_at_k_star": mean(completion), "mean_cancellation_percent_at_k_star": mean(cancellation),
                     "mean_median_wait_seconds_at_k_star": mean([p["median_wait"] for p in at_star if p.get("median_wait") is not None]),
                     "mean_p90_wait_seconds_at_k_star": mean([p["p90_wait"] for p in at_star if p.get("p90_wait") is not None]),

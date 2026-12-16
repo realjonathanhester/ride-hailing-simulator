@@ -4,6 +4,7 @@ the config file, the server check and the rate ladder tables. Standard library o
 Run from the repository root:  python3 -m unittest discover -s benchmarks -p 'test_*.py'
 """
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import density_fleet_search as search
 import density_replicate_run as replicate_run
 import insights_density_ladder as insights
+from test_density_fleet_search import make_level
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "density_ladder_rates_osrm.toml"
@@ -209,3 +211,123 @@ class InsightsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewChangeTests(unittest.TestCase):
+    """The review changes: cap statuses, faster step down, the check below K*, simulation errors."""
+
+    def search(self, evaluate, start, master=5000, **kw):
+        calls = []
+
+        def logged(k):
+            calls.append(k)
+            return evaluate(k)
+        return search.search_fleet_size_lean(logged, start, master, bar=NEW_BAR, **kw), calls
+
+    def test_all_passing_until_the_cap_is_run_cap_reached_without_k_star(self):
+        result, calls = self.search(step(1), 3000)
+        for result, calls in [(result, calls)]:
+            self.assertEqual(result["status"], "run_cap_reached")
+            self.assertIsNone(result["k_star"])
+            self.assertFalse(result["converged"])
+            self.assertTrue(result["run_cap_reached"])
+            self.assertEqual(result["k_star_bound"], f"K* <= {min(calls)}")
+            self.assertLessEqual(len(calls), 8)
+
+    def test_step_down_halves_after_0_8(self):
+        _, calls = self.search(step(1), 3000)
+        self.assertEqual(calls[:4], [3000, 2700, 2160, 1080])
+
+    def test_feasible_down_to_one_car_is_searched(self):
+        result, calls = self.search(step(1), 62)
+        self.assertEqual(calls[-1], 1)
+        self.assertEqual((result["status"], result["k_star"], result["converged"]), ("searched", 1, True))
+
+    def test_bracketed_but_outside_the_tolerance_at_the_cap_is_cap_unconverged(self):
+        # the upward steps and bisection use the 8 runs, and the check below K* leaves 215 < K* <= 263
+        result, calls = self.search(step(220), 62)
+        self.assertEqual(result["status"], "cap_unconverged")
+        self.assertFalse(result["converged"])
+        self.assertEqual(result["k_star"], result["upper_feasible"])
+        self.assertEqual(result["k_star_bound"], f"{result['lower_infeasible']} < K* <= {result['upper_feasible']}")
+        self.assertLess(result["lower_infeasible"], 1000)
+        self.assertGreaterEqual(result["upper_feasible"], 220)
+
+    def test_check_below_k_star_flags_non_monotone_when_it_passes(self):
+        # from 60: 60 and 57 pass, 54 fails, 55 passes, and 53 passes although 54 fails.
+        # K* is 55 and the check at 53 passes below the failing 54.
+        def evaluate(k):
+            feasible = k >= 55 or k == 53
+            return search.Outcome(0.99 if feasible else 0.95, 300.0, 500.0 if feasible else 700.0)
+        result, calls = self.search(evaluate, 60, 1000)
+        self.assertEqual(calls, [60, 54, 57, 55, 53])
+        self.assertEqual(result["k_star"], 55)
+        self.assertEqual(result["check_below_k_star"], {"k": 53, "feasible": True, "done": True})
+        self.assertTrue(result["non_monotone"])
+
+    def test_check_below_k_star_that_fails_is_not_flagged(self):
+        result, calls = self.search(step(55), 62, 1000)
+        self.assertEqual(result["k_star"], 55)
+        self.assertEqual(result["check_below_k_star"], {"k": 53, "feasible": False, "done": True})
+        self.assertFalse(result["non_monotone"])
+
+    def test_check_that_narrows_an_unconverged_bracket_is_not_non_monotone(self):
+        result, calls = self.search(step(120), 62)
+        self.assertEqual((result["status"], result["k_star"], result["converged"]), ("searched", 120, True))
+        self.assertFalse(result["non_monotone"])
+
+    def test_simulation_error_is_recorded(self):
+        def evaluate(k):
+            if k < 60:
+                raise search.SimulationError("OSRM is not answering")
+            return step(55)(k)
+        result, calls = self.search(evaluate, 62, 1000)
+        self.assertEqual(result["status"], "sim_error")
+        self.assertIsNone(result["k_star"])
+        self.assertFalse(result["converged"])
+        self.assertIn("not answering", result["sim_error"])
+
+    def test_server_down_before_a_run_raises_simulation_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            level = Path(d) / "level"
+            make_level(level)
+            evaluator = search.BarEvaluator(sys.executable, level, Path(d) / "work", Path(d) / "probes.jsonl",
+                                            server_url="http://127.0.0.1:5999")
+            with self.assertRaises(search.SimulationError) as caught:
+                evaluator(5)
+            self.assertIn("not answering", str(caught.exception))
+
+    def test_failed_simulation_raises_simulation_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            binary = Path(d) / "failing_rhs"
+            binary.write_text("#!/bin/sh\necho 'rhs: osrm: no OSRM server' >&2\nexit 1\n")
+            binary.chmod(0o755)
+            level = Path(d) / "level"
+            make_level(level)
+            evaluator = search.BarEvaluator(binary, level, Path(d) / "work", Path(d) / "probes.jsonl")
+            with self.assertRaises(search.SimulationError) as caught:
+                evaluator(5)
+            self.assertIn("no OSRM server", str(caught.exception))
+
+
+class ReviewInsightsTests(unittest.TestCase):
+    def test_unconverged_and_failed_replicates_stay_out_of_k_star(self):
+        config = search.load_rate_ladder_config(CONFIG)
+        good = fake_result(1.0, 0, [(62, 119)], 60, 120)
+        good.update({"status": "searched", "converged": True})
+        capped = fake_result(1.0, 1, [(62, 119)], 10**9, 120)
+        capped["k_star"] = None
+        capped.update({"status": "run_cap_reached", "converged": False, "k_star_bound": "K* <= 22"})
+        unconverged = fake_result(1.0, 2, [(62, 119)], 123, 120)
+        unconverged.update({"status": "cap_unconverged", "converged": False, "k_star_bound": "110 < K* <= 123"})
+        results = [good, capped, unconverged]
+        provenance = insights.rate_provenance(config, "abc1234", results)
+        level = insights.rate_level_rows(results, config, provenance)[0]
+        self.assertEqual(level["k_star_by_replicate"], "0:60 1:run_cap_reached 2:cap_unconverged(123)")
+        self.assertEqual(level["converged_by_replicate"], "0:true 1:false 2:false")
+        self.assertEqual(level["k_star_geometric_mean"], 60)
+        self.assertEqual(level["replicates_with_k_star"], 1)
+        self.assertIn("2:110 < K* <= 123", level["k_star_bound_by_replicate"])
+        runs = insights.rate_run_rows(results, config, provenance)
+        self.assertEqual([r["replicate_converged"] for r in runs], [True, False, False])
+        self.assertEqual([r["replicate_status"] for r in runs], ["searched", "run_cap_reached", "cap_unconverged"])

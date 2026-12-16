@@ -227,8 +227,16 @@ def search_fleet_size(evaluate, start_k, master_size, *, bracket_factor=BRACKET_
     }
 
 
-LEAN_DOWN_FACTORS = (0.9, 0.8)
+LEAN_DOWN_FACTORS = (0.9, 0.8, 0.5)
 LEAN_UP_FACTORS = (1.1, 1.25)
+
+
+class SimulationError(RuntimeError):
+    """A simulation run of the search failed (for example the OSRM server went down)."""
+
+
+def tolerance_at(k, tolerance_cars=TOLERANCE_CARS, tolerance_fraction=TOLERANCE_FRACTION):
+    return max(tolerance_cars, tolerance_fraction * k)
 
 
 def search_fleet_size_lean(evaluate, start_k, master_size, *, max_runs=MAX_RUNS, tolerance_cars=TOLERANCE_CARS,
@@ -236,18 +244,37 @@ def search_fleet_size_lean(evaluate, start_k, master_size, *, max_runs=MAX_RUNS,
     """Lean bracket and bisect on K, for a warm start close to K*.
 
     Probes start_k. While every probe so far is feasible, steps down to 0.9x the lowest probed K, then 0.8x,
-    and 0.8x again if needed. While none is feasible, steps up to 1.1x the highest probed K, then 1.25x, and
-    1.25x again if needed. Once one infeasible and one feasible K are known, bisects on whole cars until the
-    bracket is within max(tolerance_cars, tolerance_fraction x K), with at most max_runs runs. As in
-    search_fleet_size, K* is the smallest probed K where the isotonic fit of the slack is at or below 0, and a
-    feasible K below an infeasible K makes the larger infeasible K the lower bound."""
+    then halves it (0.5x), halving again if needed. While none is feasible, steps up to 1.1x the highest probed
+    K, then 1.25x, and 1.25x again if needed. Once one infeasible and one feasible K are known, bisects on whole
+    cars until the bracket is within max(tolerance_cars, tolerance_fraction x K), with at most max_runs runs. As in search_fleet_size, K* is the smallest probed K where the isotonic fit of
+    the slack is at or below 0, and a feasible K below an infeasible K makes the larger infeasible K the lower
+    bound.
+
+    Status:
+      searched          bracketed and within the tolerance, or feasible down to K = 1
+      run_cap_reached   every probed fleet passed and the cap hit before K = 1 or a failing fleet: no K*
+      cap_unconverged   bracketed, but the cap hit before the bracket was within the tolerance; K* is the upper
+                        end of the bracket, so the true K* is above lower_infeasible and at most upper_feasible
+      supply_starved    the master fleet does not meet the bar
+      sim_error         a run failed (evaluate raised SimulationError); no K*
+    K* is the smallest probed fleet above the largest failing fleet that meets the bar. After K* is picked,
+    K* - tolerance (at least 1) is probed if it has not been probed yet; if it passes, or any smaller fleet
+    passed while a larger one failed, non_monotone is true. If evaluate raises SimulationError
+    during that check, the check is recorded as not done."""
     probes = {}  # k -> (outcome, slack, binding)
     order = []
+    tolerance = lambda k: tolerance_at(k, tolerance_cars, tolerance_fraction)
+    error = None
 
     def probe(k):
+        nonlocal error
         if k in probes:
             return
-        outcome = evaluate(k)
+        try:
+            outcome = evaluate(k)
+        except SimulationError as failure:
+            error = str(failure)
+            return
         s, binding = slack(outcome, bar)
         probes[k] = (outcome, s, binding)
         order.append(k)
@@ -261,7 +288,7 @@ def search_fleet_size_lean(evaluate, start_k, master_size, *, max_runs=MAX_RUNS,
     probe(max(1, min(int(start_k), master_size)))
     starved = False
     steps = 0
-    while len(order) < max_runs:
+    while error is None and len(order) < max_runs:
         lo, hi = bracket()
         if lo is not None and hi is not None:
             break
@@ -279,29 +306,73 @@ def search_fleet_size_lean(evaluate, start_k, master_size, *, max_runs=MAX_RUNS,
             probe(min(master_size, max(lo + 1, math.ceil(round(lo * factor, 9)))))
         steps += 1
     lo, hi = bracket()
-    tolerance = lambda k: max(tolerance_cars, tolerance_fraction * k)
-    while lo is not None and hi is not None and hi - lo > tolerance(hi) and len(order) < max_runs:
+    while error is None and lo is not None and hi is not None and hi - lo > tolerance(hi) and len(order) < max_runs:
         middle = (lo + hi) // 2
         if middle in probes:
             break
         probe(middle)
         lo, hi = bracket()
+    def fitted_k_star():
+        ks = sorted(probes)
+        fit = isotonic_nonincreasing([probes[k][1] for k in ks])
+        return next((k for k, v in zip(ks, fit) if v <= 0), None)
+
+    bracketed = lo is not None and hi is not None
+    check = {"k": None, "feasible": None, "done": False}
+    if error is not None:
+        status, k_star = "sim_error", None
+    elif starved:
+        status, k_star = "supply_starved", fitted_k_star()
+    elif not bracketed and lo is None and min(probes) == 1 and fitted_k_star() == 1:
+        status, k_star = "searched", 1  # feasible down to K = 1
+    elif not bracketed:
+        # every probed fleet passed, and the cap hit before K = 1 or a failing fleet
+        status, k_star = "run_cap_reached", None
+    else:
+        # K* is the smallest probed fleet above the largest failing fleet that meets the bar
+        k_star = hi
+        if k_star > 1:
+            below = max(1, k_star - int(math.ceil(round(tolerance(k_star), 9))))
+            if below < k_star:
+                probe(below)
+                if below in probes:
+                    check = {"k": below, "feasible": probes[below][1] <= 0, "done": True}
+        lo, hi = bracket()
+        if error is not None:
+            status, k_star = "sim_error", None
+        elif hi - lo > tolerance(hi):
+            status, k_star = "cap_unconverged", hi
+        else:
+            status, k_star = "searched", hi
     ks = sorted(probes)
-    fit = isotonic_nonincreasing([probes[k][1] for k in ks])
-    k_star = next((k for k, v in zip(ks, fit) if v <= 0), None)
     feasible_ks = [k for k in ks if probes[k][1] <= 0]
     infeasible_ks = [k for k in ks if probes[k][1] > 0]
-    run_cap_reached = k_star is None and not starved
+    lo, hi = bracket()
+    bracketed = lo is not None and hi is not None
+    converged = status == "searched"
+    bound = None
+    if status == "cap_unconverged":
+        bound = f"{lo} < K* <= {hi}"
+    elif status == "run_cap_reached":
+        bound = f"K* <= {min(probes)}" if probes else None
+    elif status == "searched" and bracketed:
+        bound = f"{lo} < K* <= {hi}"
     return {
-        "status": "supply_starved" if starved else ("run_cap_reached" if run_cap_reached else "searched"),
+        "status": status,
         "k_star": k_star,
+        "k_star_bound": bound,
         "lower_infeasible": lo, "upper_feasible": hi,
         "runs": len(order),
-        "converged": bool(lo is not None and hi is not None and hi - lo <= tolerance(hi)) or (lo is None and min(probes) == 1 and k_star == 1),
+        "converged": converged,
         "supply_starved": starved,
-        "run_cap_reached": run_cap_reached,
-        "non_monotone": is_non_monotone(feasible_ks, infeasible_ks),
-        "binding_at_k_star": probes[k_star][2] if k_star is not None else None,
+        "run_cap_reached": status == "run_cap_reached",
+        "cap_unconverged": status == "cap_unconverged",
+        "sim_error": error,
+        # the check passes below K*: non-monotone when it is at or below a fleet that failed
+        "non_monotone": is_non_monotone(feasible_ks, infeasible_ks)
+        or (check["feasible"] is True and lo is not None and check["k"] <= lo),
+        "check_below_k_star": check,
+        "binding_at_k_star": probes[k_star][2] if k_star is not None and k_star in probes else None,
         "probes": [{"k": k, "slack": probes[k][1], "binding": probes[k][2], "feasible": probes[k][1] <= 0,
                     "completion": probes[k][0].completion, "median_wait": probes[k][0].median_wait,
                     "p90_wait": probes[k][0].p90_wait, **probes[k][0].extra} for k in order],
@@ -436,7 +507,8 @@ def search_rate_level(binary, ladder_dir, work_dir, config, settings, requests_p
     stats = json.loads((level_dir / "build_stats.json").read_text())
     master = len(read_rows(level_dir / "fleet_order.csv")[1])
     start_k = level.warm_start_fleet if start_k is None else start_k
-    evaluator = BarEvaluator(binary, level_dir, work, work / "probes.jsonl", settings=settings, keep_outputs=keep_outputs)
+    evaluator = BarEvaluator(binary, level_dir, work, work / "probes.jsonl", settings=settings, keep_outputs=keep_outputs,
+                             server_url=config.url)
     began = time.time()
     result = search_fleet_size_lean(evaluator, start_k, master, max_runs=config.max_runs_per_level,
                                     tolerance_cars=config.tolerance_cars, tolerance_fraction=config.tolerance_fraction,
@@ -452,7 +524,11 @@ def search_rate_level(binary, ladder_dir, work_dir, config, settings, requests_p
                    "settings": str(settings), "settings_sha256_file": sha256_file(settings)})
     if result["k_star"] is not None and result["k_star"] in evaluator.output_dirs:
         output = evaluator.output_dirs[result["k_star"]]
-        result["metrics"] = density_metrics.level_metrics(output, level_dir / "requests.csv", stats["window_start"], stats["window_end"])
+        try:
+            result["metrics"] = density_metrics.level_metrics(output, level_dir / "requests.csv", stats["window_start"], stats["window_end"])
+        except Exception as failure:  # the cell is recorded, not lost to a traceback
+            result.update({"status": "sim_error", "k_star": None, "converged": False,
+                           "sim_error": f"the metrics at K* could not be computed: {failure!r}"})
     if not keep_outputs:
         for k, output in evaluator.output_dirs.items():
             if k != result["k_star"]:
@@ -467,9 +543,10 @@ def search_rate_level(binary, ladder_dir, work_dir, config, settings, requests_p
 class BarEvaluator:
     """Runs the simulator for (level, K) and judges the bar. Every probe is appended to log_path as JSON."""
 
-    def __init__(self, binary, level_dir, work_dir, log_path, *, settings=SETTINGS, keep_outputs=False):
+    def __init__(self, binary, level_dir, work_dir, log_path, *, settings=SETTINGS, keep_outputs=False, server_url=None):
         self.binary, self.level_dir, self.work_dir = Path(binary), Path(level_dir), Path(work_dir)
         self.log_path, self.settings, self.keep_outputs = Path(log_path), Path(settings), keep_outputs
+        self.server_url = server_url  # when set, the OSRM server is checked before every run
         self.requests = self.level_dir / "requests.csv"
         self.hashes = {"binary_sha256": sha256_file(self.binary), "settings_sha256_file": sha256_file(self.settings),
                        "requests_sha256_file": sha256_file(self.requests),
@@ -483,10 +560,24 @@ class BarEvaluator:
         _, ramped = first_k_fleet(self.level_dir, k, folder)
         output = folder / "output"
         began = time.time()
-        subprocess.run([str(self.binary), "run", "-settings", str(self.settings), "-supply", str(ramped),
-                        "-requests", str(self.requests), "-output", str(output), "-progress=false"],
-                       check=True, capture_output=True)
+        if self.server_url is not None and not osrm_server_up(self.server_url):
+            raise SimulationError(f"OSRM is not answering at {self.server_url} before the run at K = {k}")
+        try:
+            subprocess.run([str(self.binary), "run", "-settings", str(self.settings), "-supply", str(ramped),
+                            "-requests", str(self.requests), "-output", str(output), "-progress=false"],
+                           check=True, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            stderr = failure.stderr.decode(errors="replace") if isinstance(failure.stderr, bytes) else (failure.stderr or "")
+            raise SimulationError(f"the run at K = {k} exited with {failure.returncode}: {stderr.strip()[-500:]}") from failure
+        except OSError as failure:
+            raise SimulationError(f"the run at K = {k} could not start: {failure}") from failure
         wall = time.time() - began
+        try:
+            return self.read_outcome(k, output, ramped, wall)
+        except (OSError, KeyError, ValueError, StopIteration) as failure:
+            raise SimulationError(f"the output of the run at K = {k} could not be read: {failure!r}") from failure
+
+    def read_outcome(self, k, output, ramped, wall):
         with open(output / "run_summary.csv", newline="") as f:
             summary = next(csv.DictReader(f))
         completed = int(summary["requests_completed"])
