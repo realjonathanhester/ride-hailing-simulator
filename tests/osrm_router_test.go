@@ -149,6 +149,41 @@ func countAction(t *testing.T, directory, action string) int {
 	return strings.Count(string(content), ","+action+",")
 }
 
+// tripShapePrefix starts the cache line of the request's own trip shape,
+// Kezar Stadium to Coit Tower. Coordinates are rounded to 1e-5 degrees.
+const tripShapePrefix = `{"k":"g","f":[3776726,-12245674],"t":[3780239,-12240582]`
+
+// dropShapesExceptTheTripShape removes every cached road shape except the
+// request's own trip shape, and returns how many shapes were removed and
+// whether the trip shape was kept. The car starts at Union Square, so the
+// removed shape is the car's leg to the pickup, which is where the silent
+// reject happened: the trip's own shape is found at setup, and the missing
+// leg shape then turned plans into plan_rejected while the run exited 0.
+func dropShapesExceptTheTripShape(t *testing.T, cache string) {
+	t.Helper()
+	content, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	removed, tripShapeKept := 0, false
+	for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
+		if strings.HasPrefix(line, `{"k":"g"`) {
+			if strings.HasPrefix(line, tripShapePrefix) {
+				tripShapeKept = true
+			} else {
+				removed++
+				continue
+			}
+		}
+		kept = append(kept, line)
+	}
+	if removed == 0 || !tripShapeKept {
+		t.Fatalf("cache after the warm-up run: %d shapes removed, trip shape kept = %v; want a removed leg shape and the trip shape", removed, tripShapeKept)
+	}
+	os.WriteFile(cache, []byte(strings.Join(kept, "\n")+"\n"), 0o644)
+}
+
 // TestCachedCostsWithoutShapesAndNoServerStopTheRun reproduces the silent
 // reject: a cache that holds the costs of the legs but not their road
 // shapes, and no OSRM server. Before, the run finished with exit 0 and
@@ -157,32 +192,13 @@ func TestCachedCostsWithoutShapesAndNoServerStopTheRun(t *testing.T) {
 	server := fakeOSRMServer(t)
 	cache := filepath.Join(t.TempDir(), "cache.jsonl")
 	settings := osrmSettings(t, "url = \""+server.URL+"\"\ncache_path = \""+cache+"\"\n")
-	if _, err := runFiles(t, settings, "one_car_at_kezar_stadium", "single_trip"); err != nil {
+	if _, err := runFiles(t, settings, "one_car_at_union_square", "single_trip"); err != nil {
 		t.Fatalf("warm-up run failed: %v", err)
 	}
-	content, err := os.ReadFile(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept []string
-	costs, shapes := 0, 0
-	for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
-		if strings.HasPrefix(line, `{"k":"g"`) {
-			shapes++
-			continue
-		}
-		if strings.HasPrefix(line, `{"k":"c"`) {
-			costs++
-		}
-		kept = append(kept, line)
-	}
-	if costs == 0 || shapes == 0 {
-		t.Fatalf("cache after the warm-up run: %d costs, %d shapes; want both", costs, shapes)
-	}
-	os.WriteFile(cache, []byte(strings.Join(kept, "\n")+"\n"), 0o644)
+	dropShapesExceptTheTripShape(t, cache)
 	server.Close()
 
-	directory, err := runFiles(t, settings, "one_car_at_kezar_stadium", "single_trip")
+	directory, err := runFiles(t, settings, "one_car_at_union_square", "single_trip")
 
 	if err == nil {
 		t.Fatal("run succeeded; want an error because OSRM is down")
@@ -291,21 +307,14 @@ func TestCachedCostsWithoutShapesAndNoServerExitNonzero(t *testing.T) {
 	settings := osrmSettings(t, "url = \""+server.URL+"\"\ncache_path = \""+cache+"\"\n")
 	command := func(output string) *exec.Cmd {
 		return exec.Command(binary, "run", "-settings", settings,
-			"-supply", filepath.Join("fixtures", "supply", "one_car_at_kezar_stadium.csv"),
+			"-supply", filepath.Join("fixtures", "supply", "one_car_at_union_square.csv"),
 			"-requests", filepath.Join("fixtures", "demand", "single_trip.csv"),
 			"-output", output, "-progress=false")
 	}
 	if out, err := command(t.TempDir()).CombinedOutput(); err != nil {
 		t.Fatalf("warm-up run failed: %v\n%s", err, out)
 	}
-	content, _ := os.ReadFile(cache)
-	var kept []string
-	for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
-		if !strings.HasPrefix(line, `{"k":"g"`) {
-			kept = append(kept, line)
-		}
-	}
-	os.WriteFile(cache, []byte(strings.Join(kept, "\n")+"\n"), 0o644)
+	dropShapesExceptTheTripShape(t, cache)
 	server.Close()
 
 	out, err := command(t.TempDir()).CombinedOutput()
@@ -315,4 +324,141 @@ func TestCachedCostsWithoutShapesAndNoServerExitNonzero(t *testing.T) {
 		t.Fatalf("exit error = %v; want a nonzero exit\n%s", err, out)
 	}
 	assertEquals(t, strconv.FormatBool(strings.Contains(string(out), "no OSRM server")), "true")
+}
+
+// unroutableTableProxy forwards to the fake OSRM server, but the /table entry
+// from one coordinate to another is null (unroutable). It counts the /table
+// requests that asked for that pair.
+func unroutableTableProxy(t *testing.T, from, to string, asked *int, mu *sync.Mutex) *httptest.Server {
+	t.Helper()
+	inner := fakeOSRMServer(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response, err := http.Get(inner.URL + r.URL.RequestURI())
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		if strings.HasPrefix(r.URL.Path, "/table/") {
+			var parsed map[string]any
+			json.Unmarshal(body, &parsed)
+			points := strings.Split(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], ";")
+			query := map[string][]int{}
+			for _, kv := range strings.Split(r.URL.RawQuery, "&") {
+				k, v, _ := strings.Cut(kv, "=")
+				for _, s := range strings.Split(v, ";") {
+					i, _ := strconv.Atoi(s)
+					query[k] = append(query[k], i)
+				}
+			}
+			hit := false
+			for row, i := range query["sources"] {
+				for column, j := range query["destinations"] {
+					if points[i] != from || points[j] != to {
+						continue
+					}
+					hit = true
+					for _, key := range []string{"durations", "distances"} {
+						rows, _ := parsed[key].([]any)
+						if row < len(rows) {
+							if cells, ok := rows[row].([]any); ok && column < len(cells) {
+								cells[column] = nil
+							}
+						}
+					}
+				}
+			}
+			if hit {
+				mu.Lock()
+				*asked++
+				mu.Unlock()
+			}
+			body, _ = json.Marshal(parsed)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(body)
+	}))
+	t.Cleanup(proxy.Close)
+	return proxy
+}
+
+func buildRHS(t *testing.T) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "rhs")
+	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/rhs").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return binary
+}
+
+// dispatchOSRMSettings writes settings with the dispatch matcher and OSRM routing.
+func dispatchOSRMSettings(t *testing.T, url string) string {
+	t.Helper()
+	settings := osrmSettings(t, "url = \""+url+"\"\n")
+	content, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := filepath.Abs(filepath.Join("..", "matchers", "dispatch", "testdata", "dispatch", "base_dispatch.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(content), `matching = "reference_test_matcher"`,
+		"matching = \"dispatch\"\nmatching_config = \""+config+"\"", 1)
+	os.WriteFile(settings, []byte(text), 0o644)
+	return settings
+}
+
+const (
+	kezarStadiumCoordinate  = "-122.45674,37.76726"
+	ferryBuildingCoordinate = "-122.39368,37.79549"
+	unionSquareCoordinate   = "-122.40744,37.78799"
+	coitTowerCoordinate     = "-122.40582,37.80239"
+)
+
+// TestPrefetchMissForAnUnusedCandidateContinues runs dispatch, which
+// prefetches the legs of candidate cars. The Ferry Building car and the Union
+// Square car are both candidates for the trip from Kezar Stadium, and the
+// Union Square car takes it. OSRM cannot route the Ferry Building car to the
+// pickup, a candidate leg that is never used, so the run must finish normally.
+func TestPrefetchMissForAnUnusedCandidateContinues(t *testing.T) {
+	var mu sync.Mutex
+	asked := 0
+	// The prefetch also asks for the Ferry Building car's leg to the dropoff,
+	// which no plan uses.
+	proxy := unroutableTableProxy(t, ferryBuildingCoordinate, coitTowerCoordinate, &asked, &mu)
+	settings := osrmSettings(t, "url = \""+proxy.URL+"\"\n")
+	binary := buildRHS(t)
+
+	out, err := exec.Command(binary, "run", "-settings", settings,
+		"-supply", filepath.Join("fixtures", "supply", "kezar_ferry_and_union_rematch.csv"),
+		"-requests", filepath.Join("fixtures", "demand", "single_trip.csv"),
+		"-output", t.TempDir(), "-progress=false").CombinedOutput()
+	t.Logf("table requests for the unused pair: %d", asked)
+	if err != nil {
+		t.Fatalf("run failed: %v\n%s", err, out)
+	}
+	if asked == 0 {
+		t.Fatal("the unused candidate leg was never asked for, so the prefetch miss was not exercised")
+	}
+}
+
+func TestPrefetchMissForALegUsedLaterExitsNonzero(t *testing.T) {
+	var mu sync.Mutex
+	asked := 0
+	proxy := unroutableTableProxy(t, unionSquareCoordinate, kezarStadiumCoordinate, &asked, &mu)
+	settings := osrmSettings(t, "url = \""+proxy.URL+"\"\n")
+	binary := buildRHS(t)
+
+	out, err := exec.Command(binary, "run", "-settings", settings,
+		"-supply", filepath.Join("fixtures", "supply", "one_car_at_union_square.csv"),
+		"-requests", filepath.Join("fixtures", "demand", "single_trip.csv"),
+		"-output", t.TempDir(), "-progress=false").CombinedOutput()
+
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() == 0 {
+		t.Fatalf("exit error = %v; want a nonzero exit\n%s", err, out)
+	}
+	assertEquals(t, strconv.FormatBool(strings.Contains(string(out), "routing failed")), "true")
 }
