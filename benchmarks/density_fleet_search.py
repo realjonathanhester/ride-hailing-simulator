@@ -34,8 +34,11 @@ import csv
 import hashlib
 import json
 import math
+import shutil
 import subprocess
 import time
+import tomllib
+import urllib.request
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -114,16 +117,30 @@ class Outcome:
     extra: dict = field(default_factory=dict)  # anything the evaluator wants logged (hashes, wall time, ...)
 
 
-def slack_terms(o):
-    """The three terms of the slack; a missing wait (nothing completed) counts as infinitely bad."""
+@dataclass(frozen=True)
+class Bar:
+    """A service bar. completion is a fraction; median_max_seconds None means no median condition."""
+    completion_min: float
+    p90_max_seconds: float
+    median_max_seconds: float | None
+
+
+DEFAULT_BAR = Bar(BAR_COMPLETION, BAR_P90, BAR_MEDIAN)
+
+
+def slack_terms(o, bar=DEFAULT_BAR):
+    """The terms of the slack; a missing wait (nothing completed) counts as infinitely bad. The median term is left
+    out when the bar has no median condition."""
     inf = float("inf")
-    return {"p90": (o.p90_wait / BAR_P90 - 1) if o.p90_wait is not None else inf,
-            "median": (o.median_wait / BAR_MEDIAN - 1) if o.median_wait is not None else inf,
-            "completion": (BAR_COMPLETION - o.completion) / 0.005}
+    terms = {"p90": (o.p90_wait / bar.p90_max_seconds - 1) if o.p90_wait is not None else inf}
+    if bar.median_max_seconds is not None:
+        terms["median"] = (o.median_wait / bar.median_max_seconds - 1) if o.median_wait is not None else inf
+    terms["completion"] = (bar.completion_min - o.completion) / 0.005
+    return terms
 
 
-def slack(o):
-    terms = slack_terms(o)
+def slack(o, bar=DEFAULT_BAR):
+    terms = slack_terms(o, bar)
     binding = max(terms, key=lambda name: terms[name])
     return terms[binding], binding
 
@@ -150,14 +167,14 @@ def is_non_monotone(feasible_ks, infeasible_ks):
 
 
 def search_fleet_size(evaluate, start_k, master_size, *, bracket_factor=BRACKET_FACTOR, max_runs=MAX_RUNS,
-                      tolerance_cars=TOLERANCE_CARS, tolerance_fraction=TOLERANCE_FRACTION):
+                      tolerance_cars=TOLERANCE_CARS, tolerance_fraction=TOLERANCE_FRACTION, bar=DEFAULT_BAR):
     """Bracket and bisect on K. evaluate(k) returns an Outcome. Returns the cell's result dictionary."""
     probes = {}  # k -> (outcome, slack, binding)
     order = []
 
     def probe(k):
         outcome = evaluate(k)
-        s, binding = slack(outcome)
+        s, binding = slack(outcome, bar)
         probes[k] = (outcome, s, binding)
         order.append(k)
 
@@ -208,6 +225,241 @@ def search_fleet_size(evaluate, start_k, master_size, *, bracket_factor=BRACKET_
                     "completion": probes[k][0].completion, "median_wait": probes[k][0].median_wait,
                     "p90_wait": probes[k][0].p90_wait, **probes[k][0].extra} for k in order],
     }
+
+
+LEAN_DOWN_FACTORS = (0.9, 0.8)
+LEAN_UP_FACTORS = (1.1, 1.25)
+
+
+def search_fleet_size_lean(evaluate, start_k, master_size, *, max_runs=MAX_RUNS, tolerance_cars=TOLERANCE_CARS,
+                           tolerance_fraction=TOLERANCE_FRACTION, bar=DEFAULT_BAR):
+    """Lean bracket and bisect on K, for a warm start close to K*.
+
+    Probes start_k. While every probe so far is feasible, steps down to 0.9x the lowest probed K, then 0.8x,
+    and 0.8x again if needed. While none is feasible, steps up to 1.1x the highest probed K, then 1.25x, and
+    1.25x again if needed. Once one infeasible and one feasible K are known, bisects on whole cars until the
+    bracket is within max(tolerance_cars, tolerance_fraction x K), with at most max_runs runs. As in
+    search_fleet_size, K* is the smallest probed K where the isotonic fit of the slack is at or below 0, and a
+    feasible K below an infeasible K makes the larger infeasible K the lower bound."""
+    probes = {}  # k -> (outcome, slack, binding)
+    order = []
+
+    def probe(k):
+        if k in probes:
+            return
+        outcome = evaluate(k)
+        s, binding = slack(outcome, bar)
+        probes[k] = (outcome, s, binding)
+        order.append(k)
+
+    def bracket():
+        infeasible = [k for k, v in probes.items() if v[1] > 0]
+        lo = max(infeasible) if infeasible else None
+        feasible = [k for k, v in probes.items() if v[1] <= 0 and (lo is None or k > lo)]
+        return lo, (min(feasible) if feasible else None)
+
+    probe(max(1, min(int(start_k), master_size)))
+    starved = False
+    steps = 0
+    while len(order) < max_runs:
+        lo, hi = bracket()
+        if lo is not None and hi is not None:
+            break
+        if lo is None:  # everything probed so far is feasible: go down
+            low = min(probes)
+            if low <= 1:
+                break
+            factor = LEAN_DOWN_FACTORS[min(steps, len(LEAN_DOWN_FACTORS) - 1)]
+            probe(max(1, min(low - 1, math.floor(round(low * factor, 9)))))
+        else:           # nothing above lo is feasible: go up
+            if lo >= master_size:
+                starved = True
+                break
+            factor = LEAN_UP_FACTORS[min(steps, len(LEAN_UP_FACTORS) - 1)]
+            probe(min(master_size, max(lo + 1, math.ceil(round(lo * factor, 9)))))
+        steps += 1
+    lo, hi = bracket()
+    tolerance = lambda k: max(tolerance_cars, tolerance_fraction * k)
+    while lo is not None and hi is not None and hi - lo > tolerance(hi) and len(order) < max_runs:
+        middle = (lo + hi) // 2
+        if middle in probes:
+            break
+        probe(middle)
+        lo, hi = bracket()
+    ks = sorted(probes)
+    fit = isotonic_nonincreasing([probes[k][1] for k in ks])
+    k_star = next((k for k, v in zip(ks, fit) if v <= 0), None)
+    feasible_ks = [k for k in ks if probes[k][1] <= 0]
+    infeasible_ks = [k for k in ks if probes[k][1] > 0]
+    run_cap_reached = k_star is None and not starved
+    return {
+        "status": "supply_starved" if starved else ("run_cap_reached" if run_cap_reached else "searched"),
+        "k_star": k_star,
+        "lower_infeasible": lo, "upper_feasible": hi,
+        "runs": len(order),
+        "converged": bool(lo is not None and hi is not None and hi - lo <= tolerance(hi)) or (lo is None and min(probes) == 1 and k_star == 1),
+        "supply_starved": starved,
+        "run_cap_reached": run_cap_reached,
+        "non_monotone": is_non_monotone(feasible_ks, infeasible_ks),
+        "binding_at_k_star": probes[k_star][2] if k_star is not None else None,
+        "probes": [{"k": k, "slack": probes[k][1], "binding": probes[k][2], "feasible": probes[k][1] <= 0,
+                    "completion": probes[k][0].completion, "median_wait": probes[k][0].median_wait,
+                    "p90_wait": probes[k][0].p90_wait, **probes[k][0].extra} for k in order],
+    }
+
+
+# --- rate ladder configuration ------------------------------------------------------------------
+
+RATE_LADDER_CONFIG = HERE / "density_ladder_rates_osrm.toml"
+OSRM_PROBE_ROUTE = "/route/v1/driving/-97.74,30.27;-97.70,30.30?overview=false"
+
+
+@dataclass(frozen=True)
+class RateLevel:
+    requests_per_minute: float
+    replicates: int
+    warm_start_fleet: int
+
+
+@dataclass(frozen=True)
+class RateLadderConfig:
+    path: Path
+    window_minutes: float
+    levels: tuple
+    routing: str
+    url: str
+    profile: str
+    dataset_metadata_path: str
+    cache_path: str
+    bar: Bar
+    tolerance_cars: int
+    tolerance_fraction: float
+    max_runs_per_level: int
+
+    def multiple(self, requests_per_minute):
+        """Ladder multiple of a rate: requests = rate x window minutes, multiple = requests / 1,000."""
+        return requests_per_minute * self.window_minutes / 1000
+
+    def level(self, requests_per_minute):
+        for level in self.levels:
+            if level.requests_per_minute == requests_per_minute:
+                return level
+        raise KeyError(f"{requests_per_minute:g} requests per minute is not a level of {self.path}")
+
+    def rate_of_multiple(self, multiple):
+        return multiple * 1000 / self.window_minutes
+
+    def bar_description(self):
+        text = f"completion at least {self.bar.completion_min * 100:g}%, p90 wait at most {self.bar.p90_max_seconds:g} s"
+        if self.bar.median_max_seconds is None:
+            return text + ", no median condition"
+        return text + f", median wait at most {self.bar.median_max_seconds:g} s"
+
+
+def load_rate_ladder_config(path=RATE_LADDER_CONFIG):
+    """Read and check a rate ladder configuration (TOML)."""
+    path = Path(path)
+    data = tomllib.loads(path.read_text())
+    for section in ("ladder", "routing", "bar"):
+        if section not in data:
+            raise ValueError(f"{path}: missing [{section}]")
+    ladder, routing, bar, search = data["ladder"], data["routing"], data["bar"], data.get("search", {})
+    levels = tuple(RateLevel(float(level["requests_per_minute"]), int(level.get("replicates", 1)),
+                             int(level["warm_start_fleet"])) for level in ladder.get("levels", []))
+    if not levels:
+        raise ValueError(f"{path}: [ladder] has no [[ladder.levels]]")
+    rates = [level.requests_per_minute for level in levels]
+    if rates != sorted(set(rates)):
+        raise ValueError(f"{path}: levels must be in increasing order of requests_per_minute, without repeats")
+    if routing.get("routing") != "osrm":
+        raise ValueError(f"{path}: [routing] routing must be \"osrm\"")
+    for key in ("url", "dataset_metadata_path", "cache_path"):
+        if not routing.get(key):
+            raise ValueError(f"{path}: [routing] needs {key}")
+    if "completion_min_percent" not in bar or "p90_max_seconds" not in bar:
+        raise ValueError(f"{path}: [bar] needs completion_min_percent and p90_max_seconds")
+    median = bar.get("median_max_seconds")
+    service_bar = Bar(float(bar["completion_min_percent"]) / 100, float(bar["p90_max_seconds"]),
+                      None if median is None else float(median))
+    return RateLadderConfig(
+        path=path, window_minutes=float(ladder.get("window_minutes", 120)), levels=levels,
+        routing="osrm", url=str(routing["url"]), profile=str(routing.get("profile", "car")),
+        dataset_metadata_path=str(routing["dataset_metadata_path"]), cache_path=str(routing["cache_path"]),
+        bar=service_bar, tolerance_cars=int(search.get("tolerance_cars", TOLERANCE_CARS)),
+        tolerance_fraction=float(search.get("tolerance_fraction", TOLERANCE_FRACTION)),
+        max_runs_per_level=int(search.get("max_runs_per_level", MAX_RUNS)))
+
+
+def osrm_server_up(url):
+    """True when the OSRM server at url answers a route request with code Ok."""
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + OSRM_PROBE_ROUTE, timeout=10) as response:
+            return json.load(response).get("code") == "Ok"
+    except Exception:
+        return False
+
+
+def rate_ladder_settings_text(base_settings_text, config, cache_path):
+    """density_study_settings.toml with routing switched to osrm and the config's [osrm] block, cache at cache_path."""
+    if 'routing = "straight_line"' not in base_settings_text:
+        raise ValueError("the base settings are not straight-line")
+    text = base_settings_text.replace('routing = "straight_line"', 'routing = "osrm"')
+    return text.rstrip("\n") + (f'\n\n[osrm]\nurl = "{config.url}"\nprofile = "{config.profile}"\n'
+                                 f'dataset_metadata_path = "{config.dataset_metadata_path}"\ncache_path = "{cache_path}"\n')
+
+
+def prepare_rate_ladder(config, work_dir, cache_source=None):
+    """Check the OSRM server, give the work folder its own private cache copy, and write the OSRM settings there.
+    Returns the settings path. Raises SystemExit when the server is down, before anything runs."""
+    if not osrm_server_up(config.url):
+        raise SystemExit(f"OSRM is not answering at {config.url}; start it first (docs/osrm.md). Nothing was run.")
+    work = Path(work_dir)
+    work.mkdir(parents=True, exist_ok=True)
+    cache = work / "osrm_cache_private.jsonl"
+    source = Path(cache_source) if cache_source else Path(config.cache_path)
+    if not cache.exists() and source.exists() and source.resolve() != cache.resolve():
+        shutil.copyfile(source, cache)
+    settings = work / "osrm_settings.toml"
+    settings.write_text(rate_ladder_settings_text(SETTINGS.read_text(), config, cache.resolve()))
+    return settings
+
+
+def search_rate_level(binary, ladder_dir, work_dir, config, settings, requests_per_minute, replicate, *,
+                      start_k=None, keep_outputs=False):
+    """Lean search of one rate level and replicate with the config's bar, tolerance and run cap."""
+    level = config.level(requests_per_minute)
+    multiple = config.multiple(requests_per_minute)
+    level_dir = Path(ladder_dir) / level_name(multiple, replicate)
+    work = Path(work_dir) / level_name(multiple, replicate)
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "probes.jsonl").unlink(missing_ok=True)
+    stats = json.loads((level_dir / "build_stats.json").read_text())
+    master = len(read_rows(level_dir / "fleet_order.csv")[1])
+    start_k = level.warm_start_fleet if start_k is None else start_k
+    evaluator = BarEvaluator(binary, level_dir, work, work / "probes.jsonl", settings=settings, keep_outputs=keep_outputs)
+    began = time.time()
+    result = search_fleet_size_lean(evaluator, start_k, master, max_runs=config.max_runs_per_level,
+                                    tolerance_cars=config.tolerance_cars, tolerance_fraction=config.tolerance_fraction,
+                                    bar=config.bar)
+    wall = time.time() - began
+    result.update({"requests_per_minute": requests_per_minute, "multiple": multiple, "replicate": replicate,
+                   "requests": stats["requests"], "master_cars": master, "start_k": start_k,
+                   "warm_start_fleet": level.warm_start_fleet, "wall_seconds": round(wall, 1),
+                   "window_start": stats["window_start"], "window_end": stats["window_end"],
+                   "requests_per_hour": stats["requests_per_hour"], "routing": config.routing,
+                   "bar": asdict(config.bar), "bar_description": config.bar_description(),
+                   "config": str(config.path), "config_sha256": sha256_file(config.path),
+                   "settings": str(settings), "settings_sha256_file": sha256_file(settings)})
+    if result["k_star"] is not None and result["k_star"] in evaluator.output_dirs:
+        output = evaluator.output_dirs[result["k_star"]]
+        result["metrics"] = density_metrics.level_metrics(output, level_dir / "requests.csv", stats["window_start"], stats["window_end"])
+    if not keep_outputs:
+        for k, output in evaluator.output_dirs.items():
+            if k != result["k_star"]:
+                for name in ("supply_event_log.csv", "trips.csv", "trip_legs.csv"):
+                    (output / name).unlink(missing_ok=True)
+    (work / "search.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
 
 
 # --- real evaluator ----------------------------------------------------------------------------
@@ -355,11 +607,33 @@ def main():
     p.add_argument("--replicate", type=int, default=0)
     p.add_argument("--initial-cars-per-request", type=float, default=0.3, help="starting fleet per request for the first level")
     p.add_argument("--keep-outputs", action="store_true")
+    p.add_argument("--config", help="rate ladder configuration (density_ladder_rates_osrm.toml): search its levels on OSRM "
+                   "with its bar, tolerance, run cap and warm-start fleets")
+    p.add_argument("--rates-per-minute", type=float, nargs="+", help="with --config: the levels to search (default: all)")
+    p.add_argument("--cache-source", help="with --config: route cache to copy into the work folder's private cache "
+                   "(default: the config's cache_path, when it exists)")
     p.add_argument("--stopped", type=float, nargs="+", metavar="MULTIPLE", help="record these levels as stopped for runtime (needs --reason)")
     p.add_argument("--reason", help="why the --stopped levels were not searched")
     p.add_argument("--summarize", action="store_true", help="only write the results CSV from the search.json files under --work")
     p.add_argument("--csv", help="results CSV path (with --summarize, or after a search)")
     a = p.parse_args()
+    if a.config:
+        if a.summarize or a.stopped:
+            p.error("--config cannot be combined with --summarize or --stopped")
+        if not (a.binary and a.ladder):
+            p.error("--config needs --binary and --ladder")
+        config = load_rate_ladder_config(a.config)
+        settings = prepare_rate_ladder(config, a.work, a.cache_source)
+        for rate in a.rates_per_minute or [level.requests_per_minute for level in config.levels]:
+            result = search_rate_level(a.binary, a.ladder, a.work, config, settings, rate, a.replicate,
+                                       keep_outputs=a.keep_outputs)
+            star = next((probe for probe in result["probes"] if probe["k"] == result["k_star"]), None)
+            rates = "" if star is None else (f", completion {100 * star['completion']:.3f}%, "
+                                             f"cancellation {100 * star['canceled'] / result['requests']:.3f}%")
+            print(f"{rate:g} requests per minute (multiple {result['multiple']:g}) replicate {a.replicate}: "
+                  f"K* {result['k_star']} of {result['master_cars']} cars{rates}, {result['runs']} runs, "
+                  f"{result['wall_seconds']} s, converged {result['converged']}, status {result['status']}", flush=True)
+        return
     if a.stopped:
         if not (a.ladder and a.reason):
             p.error("--stopped needs --ladder and --reason")

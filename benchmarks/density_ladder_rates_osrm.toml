@@ -1,0 +1,70 @@
+# Rate-based density ladder on real roads (OSRM), with a configurable service bar and warm-start fleets.
+# Read by density_fleet_search.py --config, density_replicate_run.py --config and insights_density_ladder.py --config.
+# Levels are request rates per minute over the 2-hour window: requests = rate x 120, and the ladder multiple is
+# rate x 0.12 (level folders are named multiple_<multiple>_replicate_<replicate>).
+
+[ladder]
+window_minutes = 120
+
+[[ladder.levels]]
+requests_per_minute = 1
+replicates = 3
+warm_start_fleet = 62
+
+[[ladder.levels]]
+requests_per_minute = 2
+replicates = 3
+warm_start_fleet = 93
+
+[[ladder.levels]]
+requests_per_minute = 4
+replicates = 1
+warm_start_fleet = 167
+
+[[ladder.levels]]
+requests_per_minute = 8
+replicates = 1
+warm_start_fleet = 288
+
+[[ladder.levels]]
+requests_per_minute = 16
+replicates = 1
+warm_start_fleet = 505
+
+[[ladder.levels]]
+requests_per_minute = 32
+replicates = 1
+warm_start_fleet = 949
+
+[[ladder.levels]]
+requests_per_minute = 64
+replicates = 1
+warm_start_fleet = 1893
+
+[[ladder.levels]]
+requests_per_minute = 128
+replicates = 1
+warm_start_fleet = 3799
+
+[routing]
+routing = "osrm"
+url = "http://127.0.0.1:5000"
+profile = "car"
+dataset_metadata_path = "/workspace/osrm-runtime/work/metadata.json"
+# A private copy of the route cache. Never point this at the shared cache: runs append to it.
+cache_path = "/workspace/density/rate_ladder_osrm/osrm_cache_private.jsonl"
+
+# The service bar: completion at least completion_min_percent and p90 wait at most p90_max_seconds.
+# median_max_seconds is optional; leave it out (or comment it) for no median condition.
+[bar]
+completion_min_percent = 98.0
+p90_max_seconds = 600.0
+# median_max_seconds = 224.0
+
+# K* search: tolerance max(tolerance_cars, tolerance_fraction x K), at most max_runs_per_level runs per level
+# and replicate. Bracketing from the warm start: 0.9x then 0.8x while feasible, 1.1x then 1.25x while not,
+# then bisect.
+[search]
+tolerance_cars = 2
+tolerance_fraction = 0.02
+max_runs_per_level = 8

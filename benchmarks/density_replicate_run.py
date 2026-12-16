@@ -80,12 +80,46 @@ def reference_wall_seconds(reference_work):
     return walls, per_request
 
 
+def rate_ladder_cells(config, rates=None):
+    """[(requests_per_minute, replicate)] for the config's levels and replicate counts, lowest rate first."""
+    chosen = set(rates) if rates else None
+    return [(level.requests_per_minute, replicate) for level in config.levels
+            if chosen is None or level.requests_per_minute in chosen for replicate in range(level.replicates)]
+
+
+def run_rate_ladder(a, parser):
+    """Run the config's cells one after another; each level and replicate starts from its level's warm-start fleet."""
+    if not (a.binary and a.ladder):
+        parser.error("--config needs --binary and --ladder")
+    config = search.load_rate_ladder_config(a.config)
+    settings = search.prepare_rate_ladder(config, a.work, a.cache_source)
+    cells = rate_ladder_cells(config, a.rates_per_minute)
+    print(f"{len(cells)} cells on OSRM; bar: {config.bar_description()}", flush=True)
+
+    def run_cell(rate, replicate):
+        result = search.search_rate_level(a.binary, a.ladder, a.work, config, settings, rate, replicate,
+                                          keep_outputs=a.keep_outputs)
+        star = next((probe for probe in result["probes"] if probe["k"] == result["k_star"]), None)
+        rates = "" if star is None else (f", completion {100 * star['completion']:.3f}%, "
+                                         f"cancellation {100 * star['canceled'] / result['requests']:.3f}%")
+        print(f"{rate:g} requests per minute replicate {replicate}: K* {result['k_star']} of {result['master_cars']}{rates}, "
+              f"{result['runs']} runs, {result['wall_seconds']} s, converged {result['converged']}, status {result['status']}",
+              flush=True)
+
+    expected = {cell: 0.0 for cell in cells}
+    done, left, projections = run_plan(cells, expected, run_cell, a.budget_seconds, log=lambda m: print(m, flush=True))
+    Path(a.work, "run_plan.json").write_text(json.dumps({"config": a.config, "done": done, "left": left,
+                                                         "projections": projections, "budget_seconds": a.budget_seconds},
+                                                        indent=1) + "\n")
+    print(f"done {len(done)} cells, left {len(left)}", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--binary", required=True)
+    p.add_argument("--binary")
     p.add_argument("--ladder", required=True, help="folder of replicate levels from build_density_ladder.py")
     p.add_argument("--work", required=True)
-    p.add_argument("--reference", required=True, help="the replicate-0 work folder (search.json per level)")
+    p.add_argument("--reference", help="the replicate-0 work folder (search.json per level)")
     p.add_argument("--budget-seconds", type=float, default=7200)
     p.add_argument("--keep-outputs", action="store_true")
     p.add_argument("--replicates-per-level", type=int, help="the same replicate count at every level (default: the design counts 8, 4, 3, ...)")
@@ -94,7 +128,16 @@ def main():
     p.add_argument("--start-cars-per-request", nargs="*", default=[], metavar="MULTIPLE=VALUE",
                    help="start fleet per request for a level, instead of the reference level's K* per request")
     p.add_argument("--expected-scale", type=float, default=1.0, help="multiply the expected seconds per cell (reference wall times)")
+    p.add_argument("--config", help="rate ladder configuration (density_ladder_rates_osrm.toml): run its levels and replicates on "
+                   "OSRM with its bar, tolerance, run cap and warm-start fleets; --reference is not needed")
+    p.add_argument("--rates-per-minute", type=float, nargs="+", help="with --config: the levels to run (default: all)")
+    p.add_argument("--cache-source", help="with --config: route cache to copy into the work folder's private cache")
     a = p.parse_args()
+    if a.config:
+        run_rate_ladder(a, p)
+        return
+    if not (a.binary and a.ladder and a.reference):
+        p.error("--binary, --ladder and --reference are required without --config")
     walls, per_request = reference_wall_seconds(a.reference)
     counts = dict(REPLICATES_BY_MULTIPLE)
     if a.replicates_per_level:
