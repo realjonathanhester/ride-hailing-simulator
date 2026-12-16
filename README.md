@@ -7,7 +7,7 @@ A deterministic, event-driven simulator for testing ride-hailing and robotaxi fl
 ## Why use it
 
 - **Pluggable strategies.** Matchers, routers and driver behaviors are Go interfaces that you register by name and choose in `settings.toml`. Readers and writers are interfaces too, with CSV and TOML built in. The core holds no strategy logic.
-- **Straight-line or real roads.** The built-in haversine router needs no setup. The [OSRM](docs/osrm.md) router drives real road geometry, with a one-command Docker setup and an optional cache so reruns don't need the server.
+- **Real roads by default, or straight lines.** The [OSRM](docs/osrm.md) router is the default and drives real road geometry, with a one-command Docker setup and an optional cache that reuses earlier routes while the server is up. A missing server or a route OSRM cannot supply stops the run with an error. The built-in haversine router needs no setup and is used when the settings say `routing = "straight_line"`.
 - **Marketplace mechanics built in.** Pooling with seat limits, reassignment before pickup, batched matching on a fixed interval, pickup and dropoff dwell times, rider cancellation timeouts, repositioning chosen by the driver behavior or the matcher, and generic mid-trip handoffs.
 - **Deterministic and auditable.** Each run records SHA-256 hashes of its requests, supply and settings in `run_metadata.csv`, so paired runs are provably comparable.
 - **Rich outputs.** Per-trip waits, detours and pickup distances; per-car state logs with driven and planned polylines; utilization and deadhead; and a run summary.
