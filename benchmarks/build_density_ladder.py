@@ -34,6 +34,10 @@ Deterministic: the same raw files, seed and arguments give byte-identical files.
 
   python3 benchmarks/build_density_ladder.py --raw /workspace/data/rideaustin --out OUTDIR \\
       --multiples 0.125 1 32 --replicates 0
+
+Rates. --rates-per-minute names levels by the request rate instead: a rate of r requests per minute over the
+window is multiple r x window minutes / 1,000 (r x 0.12 for the 2-hour window), so 1 to 128 requests per minute
+are multiples 0.12 to 15.36. The level folders keep the multiple_<multiple>_replicate_<r> names.
 """
 from __future__ import annotations
 
@@ -57,6 +61,11 @@ DEFAULT_SEED = 20161001
 DEFAULT_MULTIPLES = (0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32)
 BASE_REQUESTS = 1000
 SUPPLY_MULTIPLE = 2.0
+
+
+def multiple_for_rate(rate_per_minute, window_minutes):
+    """The ladder multiple of a request rate: requests = rate x window minutes, multiple = requests / 1,000."""
+    return rate_per_minute * window_minutes / BASE_REQUESTS
 CELL_KILOMETRES = 2.0
 REQUEST_COLUMNS = ["request_id", "requested_at", "origin_lat", "origin_lng", "destination_lat", "destination_lng",
                    "num_requested_seats", "max_request_to_assignment_seconds", "max_request_to_pickup_seconds",
@@ -229,7 +238,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--raw", required=True, help="folder with Rides_DataA.csv and Rides_DataB.csv")
     p.add_argument("--out", required=True, help="output root; one folder per multiple and replicate")
-    p.add_argument("--multiples", type=float, nargs="+", default=list(DEFAULT_MULTIPLES))
+    p.add_argument("--multiples", type=float, nargs="+", help="levels as multiples of 1,000 requests (default: "
+                   + " ".join(f"{m:g}" for m in DEFAULT_MULTIPLES) + ")")
+    p.add_argument("--rates-per-minute", type=float, nargs="+",
+                   help="levels as request rates per minute instead of --multiples (multiple = rate x window minutes / 1,000)")
     p.add_argument("--replicates", type=int, nargs="+", default=[0])
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p.add_argument("--window-start-hour", type=float, default=18)
@@ -240,11 +252,18 @@ def main():
     p.add_argument("--supply-multiple", type=float, default=SUPPLY_MULTIPLE)
     p.add_argument("--no-ramp", action="store_true", help="skip supply_ramped.csv and ramp_stats.json")
     a = p.parse_args()
+    if a.multiples and a.rates_per_minute:
+        p.error("give --multiples or --rates-per-minute, not both")
+    window_minutes = (a.window_end_hour - a.window_start_hour) * 60
+    if a.rates_per_minute:
+        multiples = [multiple_for_rate(r, window_minutes) for r in a.rates_per_minute]
+    else:
+        multiples = a.multiples or list(DEFAULT_MULTIPLES)
     pool = load_pool(a.raw, a.window_start_hour, a.window_end_hour)
     anchor_ids = read_anchor_ids(a.anchor) if 0 in a.replicates else []
     print(f"window pool: {len(pool.trips)} trips, {len(pool.shifts)} shifts, area {pool.area_square_kilometres:.0f} square kilometres")
     for replicate in a.replicates:
-        for multiple in a.multiples:
+        for multiple in multiples:
             s = build_level(pool, multiple, replicate, a.out, seed=a.seed, anchor_ids=anchor_ids,
                             base_requests=a.base_requests, supply_multiple=a.supply_multiple, ramp=not a.no_ramp)
             print(f"{level_name(multiple, replicate)}: requests {s['requests']} supply {s['supply']} "
