@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ride-hailing simulator</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: .4rem .6rem; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .muted { color: #666; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Ride-hailing simulator</h1>
+<p>A deterministic, event-driven simulator for testing ride-hailing and robotaxi fleet strategies. It replays ride requests and
+driver shifts second by second: a matcher assigns cars, a router drives them, and every pickup, dropoff and cancellation is logged.</p>
+<p><a href="https://github.com/realjonathanhester/ride-hailing-simulator">github.com/realjonathanhester/ride-hailing-simulator</a></p>
+<h2>Simulation output by demand density</h2>
+<p>Each row is one simulated two-hour window in Austin at a fixed request rate. The demand is sampled from public RideAustin trip
+records, so volumes are estimates, and every number comes from cars serving those requests in a virtual environment with road
+routing from OSRM. Nothing here is a measurement of a real service. The fleet size shown is the one used for that run.</p>
+<table>
+<tr><th>Requests per minute</th><th>Fleet size (cars)</th><th>Views</th></tr>
+<!-- levels -->
+</table>
+<p class="muted">Road data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors. Maps are not enabled
+on this public site; tables, metrics and playback counters are.</p>
+</body>
+</html>
