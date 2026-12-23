@@ -5,12 +5,18 @@ This folder's scripts and the Go packages `optimal` and `cmd/rhs-optimal` comput
 ## Inputs
 
 - Requests: `/workspace/rate_ladder_plan/ladder_run/ladder/multiple_7.68_replicate_0/requests.csv` (7,680 requests).
-- Supply: `/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply.csv` (1,532 shifts), not `supply_ramped.csv`.
+- Supply: `/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply_ramped.csv` (1,532 shifts). This is the ramped supply of k_1532, not `supply.csv` and not the ramped supply of k_1703.
 - Settings: `/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/osrm_settings.toml` (pickup dwell 30 s, dropoff dwell 15 s).
 
-### Supply hash
+### Supply choice
 
-The value `181b7160…` in `k_1532/output/run_metadata.csv` is `supply_sha256`, the simulator's hash of the canonical parsed supply JSON, not a hash of the file bytes. The bytes of `k_1532/supply.csv` hash to `f1252ced…`. Recomputing the canonical hash shows that `181b7160…` is the canonical hash of `k_1532/supply_ramped.csv`, while `k_1532/supply.csv` has canonical hash `fc3d33c4…`. The saved run's `supply_summary.csv` also lists the ramped `online_at` values. So the baseline run used the ramped supply. This solver follows the instruction to use `supply.csv`, whose 1,532 rows are all in `k_1703/supply.csv`. The baseline comparison therefore uses different shift timing from the optimum, and the baseline utilization denominator reflects the ramped shifts.
+The optimum must use the same shift timing and starting positions as the baseline. The baseline that completed 7,543 of 7,680 requests with p90 1,014 s ran on `k_1532/supply_ramped.csv`, so the solver uses that file.
+
+- The value `181b7160…` in `k_1532/output/run_metadata.csv` is `supply_sha256`, the simulator's hash of the canonical parsed supply JSON, not a hash of the file bytes. It equals the canonical hash of `k_1532/supply_ramped.csv`. The canonical hash of `k_1532/supply.csv` is `fc3d33c4…`.
+- The saved `k_1532/output/supply_summary.csv` lists the `online_at` from `supply_ramped.csv` for all 1,532 shifts, and from `supply.csv` for 839.
+- `supply_ramped.csv` and `supply.csv` have the same starting locations, but differ on `online_at` for 693 shifts and on `offline_at` for 509 shifts.
+- The sha256 of the bytes of `k_1532/supply_ramped.csv` is `6af60fe71184e6f06fefc57739f804ec541be913b2976cba08c9f08b88228200`. The sha256 of the bytes of `k_1532/supply.csv` is `f1252ced7868e9a4f66e1a9f9bd7c40ccbbe67b6504d7898c298f2bcea68778d`.
+- Use the k_1532 ramped file, not k_1703's. The two ramped files differ on `online_at` for 667 of the 1,532 shared shifts, because the edge ramp depends on fleet size. The bytes of `k_1703/supply_ramped.csv` hash to `c3548f44637b2f5fb49274d6c282fea46bd174ca6d04bc925d74bcb0ec78d78e`.
 
 ## Model
 
