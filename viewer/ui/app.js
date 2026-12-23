@@ -3,6 +3,10 @@
 "use strict";
 
 let config = null;
+// A static host (site/) serves the same UI under a path prefix and answers
+// /api/... from exported files. rhs view sets neither, so both are unused there.
+const base = window.RHS_BASE || "";
+const inBase = path => !base || path.startsWith(base + "/");
 const app = document.getElementById("app");
 const stateColors = { idle: "#9e9e9e", en_route: "#1e66d0", on_trip: "#2e9d4f", going_offline: "#f08c00", repositioning: "#8e44ad", offline: "#444" };
 
@@ -10,6 +14,7 @@ function escapeHTML(v) {
   return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 async function api(path) {
+  if (window.RHS_API) return window.RHS_API(path);
   const response = await fetch(path);
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || body.message || response.statusText);
@@ -353,7 +358,7 @@ function loadMaps() {
 async function makeMap(element) {
   if (!(await loadMaps())) {
     element.classList.add("map-notice");
-    element.textContent = "Maps are disabled: set GOOGLE_MAPS_API_KEY or [viewer] google_maps_api_key in viewer.toml.";
+    element.textContent = window.RHS_MAPS_NOTICE || "Maps are disabled: set GOOGLE_MAPS_API_KEY or [viewer] google_maps_api_key in viewer.toml.";
     return null;
   }
   // Hide Google's own POI and transit pins: they look like our icons (the purple
@@ -897,7 +902,7 @@ async function playbackView(query) {
     render(); if (!playing) syncURL();
   }
   function syncURL() {
-    history.replaceState(null, "", `/playback?${runKey === "b" ? "run=b&" : ""}at=${Math.round(now)}&speed=${speed}${selected !== null ? `&decision=${selected + 1}` : ""}`);
+    history.replaceState(null, "", `${base}/playback?${runKey === "b" ? "run=b&" : ""}at=${Math.round(now)}&speed=${speed}${selected !== null ? `&decision=${selected + 1}` : ""}`);
   }
   function setPlaying(on) {
     playing = on;
@@ -943,7 +948,7 @@ async function decisionsView() {
 // ---------- Router ----------
 async function route() {
   const url = new URL(location.href);
-  const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const parts = url.pathname.slice(base.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (playbackTimer) { cancelAnimationFrame(playbackTimer); playbackTimer = null; }
   app.innerHTML = "Loading…";
   try {
@@ -961,10 +966,10 @@ async function route() {
     app.innerHTML = `<div class="banner bad">${escapeHTML(error.message)}</div>`;
   }
 }
-function navigate(path) { history.pushState(null, "", path); route(); }
+function navigate(path) { history.pushState(null, "", inBase(path) ? path : base + path); route(); }
 document.addEventListener("click", e => {
   const a = e.target.closest("a");
-  if (a && a.origin === location.origin && !a.target && !e.metaKey && !e.ctrlKey) { e.preventDefault(); navigate(a.pathname + a.search); }
+  if (a && a.origin === location.origin && inBase(a.pathname) && !a.target && !e.metaKey && !e.ctrlKey) { e.preventDefault(); navigate(a.pathname + a.search); }
 });
 window.addEventListener("popstate", route);
 (async () => {

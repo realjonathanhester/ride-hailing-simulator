@@ -1,0 +1,121 @@
+{
+  "levels": [
+    {
+      "requests_per_minute": 1,
+      "slug": "1-request-per-minute",
+      "published": true,
+      "fleet_size": 55,
+      "run_directory": "rate_1_replicate_0/multiple_0.12_replicate_0/k_55/output",
+      "sha256": {
+        "trips.csv": "d382f2a86a587a4eebebf26c871d36dfec7ee80dd1b3af4dab1ee643b9593fdf",
+        "supply_event_log.csv": "8051d936730b11702183901425517a36e1213491a3d082f1c576324397ebcb7c",
+        "supply_summary.csv": "1ade07fdc885e82d0aed04e3d0a1e6adc316f0d77dead11722099a1362bfb370",
+        "run_summary.csv": "f57c530a535769c177de8d408d89b952279ecf3d2de8e8bba387aed1a0a54879",
+        "run_metadata.csv": "83fde807ff903e4edfda42e4706dbced4282a957b03d20b1ff1eb340e2528c7c"
+      }
+    },
+    {
+      "requests_per_minute": 2,
+      "slug": "2-requests-per-minute",
+      "published": true,
+      "fleet_size": 101,
+      "run_directory": "rate_2_replicate_0/multiple_0.24_replicate_0/k_101/output",
+      "sha256": {
+        "trips.csv": "1786496b6475cb56311abd970a6f8708a093642135c88d6f74fec93b171da163",
+        "supply_event_log.csv": "0216190a28d175cde1a723d084bef30f511006bd44661fcc1e449e0594b9bdca",
+        "supply_summary.csv": "6f74c6268c25f5d987a57c469338c735fe9a0903b713a5887ba3d96166533ab9",
+        "run_summary.csv": "c4f8f20126e84b3776fa233a39490981f732b440d5895fce58305aa2942f37f5",
+        "run_metadata.csv": "ec6d84d9d56b92c8c43d27253680791897424b8a3c0469f354ece8b8c7d67248"
+      }
+    },
+    {
+      "requests_per_minute": 4,
+      "slug": "4-requests-per-minute",
+      "published": true,
+      "fleet_size": 181,
+      "run_directory": "rate_4_replicate_0/multiple_0.48_replicate_0/k_181/output",
+      "sha256": {
+        "trips.csv": "69936a38e955ed9e7201e8417d3dde6d1320da186095eb2bab7059e951f4998d",
+        "supply_event_log.csv": "a76526f8101625180ab7a64137cbac6307162ccc9ed8215512363a3eea30313f",
+        "supply_summary.csv": "79d9e80f725d5e3bb588e1aed4c292bfec3c14cdacefbe7b75234eeb12ec4386",
+        "run_summary.csv": "fcc5c09e84829a48aceb8d8ba3ed3257875fef8199e041f6ef88f615ac9d3ff1",
+        "run_metadata.csv": "7196e6e2486423926ca10e4a0b48fcb4f3c946ae3c95007b73fd9964f05112be"
+      }
+    },
+    {
+      "requests_per_minute": 8,
+      "slug": "8-requests-per-minute",
+      "published": true,
+      "fleet_size": 284,
+      "run_directory": "rate_8_replicate_0/multiple_0.96_replicate_0/k_284/output",
+      "sha256": {
+        "trips.csv": "18be84b92749d4234e075b777ed30247512c03ef2d703cc38b0c6a9623f26d87",
+        "supply_event_log.csv": "300686b338473245a1d2d62bd214b21ce07fb9b8ab68008a8db627f3c78efa73",
+        "supply_summary.csv": "3c855b0d936a03f0d8e141b5b5f1b81be76ecc8dbc508c2960e223bfc01d2fa3",
+        "run_summary.csv": "fa9fb84e49c3211c0e2c5a2199002ac2ec3e5ac02dcc85ffff3cc9a755e64a2b",
+        "run_metadata.csv": "a643acc22841e072eee77861b199f1ef55f26b1812c9ce01c8a1a401db8b81b6"
+      }
+    },
+    {
+      "requests_per_minute": 16,
+      "slug": "16-requests-per-minute",
+      "published": true,
+      "fleet_size": 492,
+      "run_directory": "rate_16_replicate_0/multiple_1.92_replicate_0/k_492/output",
+      "sha256": {
+        "trips.csv": "33297fb5af7a12146c1f22bcda1aa3f5bb865e73ad40810a72586aafd1ca131b",
+        "supply_event_log.csv": "5b356a9efaae2368cc94b90e50677380552e527cb2d09ec8a425ab9d3b9a2847",
+        "supply_summary.csv": "e4eac4fbedfb7b537d4475f83aa28d4f95d3fba9e1e70ad7fcc72dcc21de3cb4",
+        "run_summary.csv": "333e0f655bbd288c255ad82192e984591ddcb6b5763eb83bbafaaaa1bb9c03a2",
+        "run_metadata.csv": "ea45b415511d1903268b98b73cebea2b25ce7fcfd29f3248243b3b3717c0b191"
+      }
+    },
+    {
+      "requests_per_minute": 32,
+      "slug": "32-requests-per-minute",
+      "published": true,
+      "fleet_size": 937,
+      "run_directory": "rate_32_replicate_0/multiple_3.84_replicate_0/k_937/output",
+      "sha256": {
+        "trips.csv": "de6f00928140b19e09a7a878d59838c3a672c09fd0c9e0757c915272fafbc3c7",
+        "supply_event_log.csv": "a2726b81fee05a2db2d1ce1592e3f63ee23bdbfce8a7cb8eb43971f6aedc6bab",
+        "supply_summary.csv": "ae17ccf613d61a288b18ed5e8a92e795cd6c127768620639f7da00275306ed53",
+        "run_summary.csv": "11a6ec27c609426ee2352964ab523cd2deaed3559afebb2b4d814193ea2aaea4",
+        "run_metadata.csv": "1efc0a93937fc227d943ab782fa01849a29a07f873397e18737d3b30e53adb95"
+      }
+    },
+    {
+      "requests_per_minute": 64,
+      "slug": "64-requests-per-minute",
+      "published": true,
+      "fleet_size": 1703,
+      "run_directory": "rate_64_replicate_0/multiple_7.68_replicate_0/k_1703/output",
+      "sha256": {
+        "trips.csv": "22b3802918deffc5bdb5b8076ba3d06f6aaf1304ae80e706c3eb13831376a002",
+        "supply_event_log.csv": "ceafce87895693385c5ac4e9cd36b3712b82593b05c821571c6cf53212c85f84",
+        "supply_summary.csv": "b4d61142e6e0d33772b6d11e4616069a516dbcb5d4ac1acc60235efcec29c450",
+        "run_summary.csv": "afe14a28183872df64922fef460b3611d77b888545efa3bf656acff7241825ae",
+        "run_metadata.csv": "238f439c69918e4149893477ddd282c2e0e9619486bfdda81470c00311d9dfe3"
+      }
+    },
+    {
+      "requests_per_minute": 128,
+      "slug": "128-requests-per-minute",
+      "published": true,
+      "fleet_size": 3333,
+      "run_directory": "rate_128_replicate_0/multiple_15.36_replicate_0/k_3333/output",
+      "sha256": {
+        "trips.csv": "117680af8066cafa098a7057364ddca5a4e532d53d3273ec46162d5588a6ea67",
+        "supply_event_log.csv": "9891b21aa1d9daac8860a0f08d95b5d0eb3b9ed8255b31cd75dafab8f88a3997",
+        "supply_summary.csv": "bfe04b4f4170b2a098712262ec56f164e29b3be0bbf6da7120b35343095d96d9",
+        "run_summary.csv": "9430561d6d33f38af82bd2df661c517f7482c3f1ee4967b073fe65891cc2b59e",
+        "run_metadata.csv": "ed6d926ad3f21249e1a28cfe8ccfe584455b4f2c7610fea0ee5bd431f7adecfc"
+      }
+    },
+    {
+      "requests_per_minute": 256,
+      "slug": "256-requests-per-minute",
+      "published": false
+    }
+  ]
+}
