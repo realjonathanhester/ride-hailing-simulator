@@ -21,7 +21,7 @@ We assume the building blocks of a matcher are:
 ## Method
 
 - **Demand:** RideAustin open data, 2016-17, weekday trips starting 6 to 8 PM (91,097 trips), standing in for Tesla and Uber trips. Footprint: the smallest set of 1 km cells holding 95% of trip ends, about 134 sq mi.
-- **Simulator:** the Go simulator in github.com/realjonathanhester/ride-hailing-simulator, routing on real roads with OSRM at route speeds, no live traffic.
+- **Simulator:** the Go simulator in https://github.com/realjonathanhester/ride-hailing-simulator, routing on real roads with OSRM at route speeds, no live traffic.
 - **Matcher:** default dispatch, assigning each request on arrival. Driver assignment queueing on; batching, repositioning, reassignment and pooling off, except where a study varies one of them.
 - **Service bar:** completion at least 98% and p90 wait at most 600 s.
 - **K\*:** smallest fleet meeting the bar, searched to within max(2 cars, 2%). Report cars online as well as shifts.
