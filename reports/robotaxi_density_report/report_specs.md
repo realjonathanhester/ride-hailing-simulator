@@ -29,7 +29,7 @@ We assume the building blocks of a matcher are:
 
 ## Experiments
 
-1. **Density ladder:** 1, 2, 4, 8, 16, 32, 64 and 128 requests/min, nested random draws from the pool. Find K\* at each level; three replicates at 1 and 2 requests/min, one from 4 to 128. Record completion and cancellation rates, wait percentiles, trips per online car-hour, utilization, empty-driving share and cars online.
+1. **Density ladder:** 1, 2, 4, 8, 16, 32, 64, 128 and 256 requests/min, nested random draws from the pool. Find K\* at each level; three replicates at 1 and 2 requests/min, one from 4 to 256. Record completion and cancellation rates, wait percentiles, trips per online car-hour, utilization, empty-driving share and cars online.
 2. **Replicates:** two more at every level, to measure variation between draws.
 3. **Fixed supply:** at every level, fleets at about 0.25, 0.28 and 0.32 online car-hours per request, to compare waits at equal supply.
 4. **Fleet around K\*:** half and twice K\* at every level.
@@ -46,11 +46,15 @@ Neither publishes Austin trip counts. Estimate weekday 6 to 8 PM trips per minut
 
 - Read the ladder at the assumed Tesla and Uber levels by linear interpolation in log2 of demand.
 - Scale both levels by the same factor, up to where Uber reaches the densest level, to follow the gap.
-- Standalone against pooled: an app with share s of a pooled market of 128 requests/min runs standalone at 128 × s. Compare trips per car-hour, utilization and cars online.
+- Standalone against pooled: an app with share s of a pooled market of 256 requests/min runs standalone at 256 × s. Compare trips per car-hour, utilization and cars online.
 
 ## Report contents
 
 We wish to make the report palatable to human reading by including good visuals (heatmaps, graphs, etc.) that are well labeled.
+
+The report must make clear from the beginning that the volumes are estimated or inferred from public data, and that the metrics are derived from cars serving trip requests in a virtual environment using OSRM-based routing.
+
+The final report format is PDF.
 
 ## Checking our work
 
