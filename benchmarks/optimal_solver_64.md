@@ -1,0 +1,61 @@
+# Offline optimal solver for the 64 requests/min replicate 0 OSRM run
+
+This folder's scripts and the Go packages `optimal` and `cmd/rhs-optimal` compute, with perfect foresight, what the saved fleet of the 64 requests/min replicate 0 OSRM run could have achieved.
+
+## Inputs
+
+- Requests: `/workspace/rate_ladder_plan/ladder_run/ladder/multiple_7.68_replicate_0/requests.csv` (7,680 requests).
+- Supply: `/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply.csv` (1,532 shifts), not `supply_ramped.csv`.
+- Settings: `/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/osrm_settings.toml` (pickup dwell 30 s, dropoff dwell 15 s).
+
+### Supply hash
+
+The value `181b7160…` in `k_1532/output/run_metadata.csv` is `supply_sha256`, the simulator's hash of the canonical parsed supply JSON, not a hash of the file bytes. The bytes of `k_1532/supply.csv` hash to `f1252ced…`. Recomputing the canonical hash shows that `181b7160…` is the canonical hash of `k_1532/supply_ramped.csv`, while `k_1532/supply.csv` has canonical hash `fc3d33c4…`. The saved run's `supply_summary.csv` also lists the ramped `online_at` values. So the baseline run used the ramped supply. This solver follows the instruction to use `supply.csv`, whose 1,532 rows are all in `k_1703/supply.csv`. The baseline comparison therefore uses different shift timing from the optimum, and the baseline utilization denominator reflects the ramped shifts.
+
+## Model
+
+- Each shift serves a chain of trips, with no shared rides.
+- A car starts at its `online_at` and online location and leaves for its next pickup as soon as it is free, never before `online_at`. With static travel times, leaving earlier never hurts, and a detour never beats driving straight to the chosen pickup.
+- A trip can join a shift only if `requested_at < offline_at`. The offline event is processed before a request at the same second (`simulator/queue.go`), and a car that is going offline takes no new assignment (`simulator/matching.go`). A trip assigned before `offline_at` may finish later.
+- `wait = max(arrival, requested_at) + pickup dwell - requested_at`. The cap of 750 s means arrival at or before `requested_at + 720`. After `pickup_at` the car drives the trip, spends the dropoff dwell, and is free.
+- The simulator's 300 s assignment timeout and 1,200 s pickup timeout are not applied.
+- Travel times and distances are OSRM `/table` values rounded to whole seconds and meters, with points rounded to 1e-5 degrees, as `routing/osrm` does.
+
+## Method
+
+The problem is a set of chains, one per shift, that share no trip.
+
+A chain's timing depends on its history: if a car reaches a pickup late, it becomes free later, which can make the next trip infeasible. So a plain trip-to-trip graph, where an arc depends only on its two trips, is not exact. The pricing step therefore uses states `(trip, pickup offset)`, where the offset is how many seconds after `requested_at` the car arrived, from 0 to 720. The offset fixes when the car becomes free, so every transition depends only on the state it leaves.
+
+A state graph can still visit the same request twice, because a short trip can bring a car back to a request before that request's wait window closes. Pricing therefore keeps, in each label, the requests already served whose window is still open, and refuses to serve them again. Labels at the same state are dropped when another label has at least as much weight and a subset of those still-open requests. This is an exact elementary longest-path labeling with time windows.
+
+The master problem chooses columns (feasible chains of one shift). Each request is in at most one chosen column, and each shift has at most one. The objective is the number of trips in the chosen columns. Column generation starts from feasible single trips and greedy chains, solves the master linear program with HiGHS through `scipy`, and prices every shift. When no shift has a chain whose reduced cost is positive, the dual solution is feasible for every possible chain, so the linear program value is an upper bound on every integer solution.
+
+If the linear program solution is fractional, the master is solved as an integer program over the columns generated so far. If that integer value reaches the linear program bound, it is optimal. Otherwise the search branches on one request: one branch forces it to be served, the other forbids it. Every integer solution falls in one branch, so branching loses nothing. The search ends when no open node can beat the best integer solution found. Because trip counts are integers, a gap below 1e-6 cannot hide a better solution.
+
+Solve B limits long trips, those with wait above 600 s. For C completed trips, the nearest-rank p90 is at most 600 s exactly when at most `C - ceil(0.9 C)` completed trips are long. The long count is a master constraint with its own dual, which lowers the pricing weight of a long state. The search goes downward from the solve A optimum. If the largest number of trips achievable under the long limit of candidate C is below C, then C is infeasible, and so is every candidate between that number and C, because the long limit does not decrease as C grows. The search continues from that achievable number. The first feasible candidate is the largest feasible C, which is solve B.
+
+## Outputs
+
+Written under `/workspace/optimal_solver_64/results`:
+
+- `solution_a.json`, `solution_b.json`: chains as shift and request indexes.
+- `solve_a_assignments.csv`, `solve_b_assignments.csv`: request, shift, pickup time, wait.
+- `solve_a_metrics.json`, `solve_b_metrics.json`: completion rate, waits, fleet utilization and deadhead ratio, defined as in the simulator's `run_summary` and `supply_summary`.
+- `comparison.csv`: the current matcher beside solve A and solve B, with completion as a rate and the completed count in the trailing column.
+
+Fleet utilization is on-trip seconds, including the dropoff dwell, divided by online seconds. A car that is busy at `offline_at` stays online until it becomes free, as in `supply_summary`. The deadhead ratio is approach meters divided by all meters.
+
+## Checker
+
+`rhs-optimal check` replays each chain from the shift start with the saved travel times, checks the shift-end rule, the wait cap and unique trips and shifts, recomputes pickup times and waits, and compares them with the written assignments and metrics.
+
+## Queue
+
+`benchmarks/optimal_solver_64_queue.sh` waits until `/workspace/density_256_requests_per_minute/pipeline_finished` exists and no pipeline driver, job runner or simulator run for that directory is alive, checks again after one minute, then builds travel times and solves at `nice -n 19`. It was not started.
+
+Start it with:
+
+```
+cd <repository> && nohup bash benchmarks/optimal_solver_64_queue.sh > /dev/null 2>&1 &
+```
