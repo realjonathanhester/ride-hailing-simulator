@@ -120,9 +120,19 @@ BIN=$OUT/rhs-optimal
 TRAVEL=$OUT/travel_times.bin
 if [ ! -f "$TRAVEL" ]; then
   PRIVATE=$OUT/osrm_cache_optimal_solver_$(date +%Y%m%d_%H%M%S).jsonl
-  log "travel-time build start; available memory $(available_memory); private cache $PRIVATE"
+  # The travel-time build of December 24, 2026 stopped on an OSRM timeout and
+  # left a partial private cache. If it is still there, read it as an extra
+  # seed cache, next to the cell cache, so the costs it holds are read from it.
+  # The travel command only reads seed caches. The restart still writes its
+  # own new private cache.
+  SEEDS=$CELL_CACHE
+  PARTIAL_CACHE=$OUT/osrm_cache_optimal_solver_20261224_033345.jsonl
+  if [ -f "$PARTIAL_CACHE" ]; then
+    SEEDS=$SEEDS,$PARTIAL_CACHE
+  fi
+  log "travel-time build start; available memory $(available_memory); private cache $PRIVATE; seed caches $SEEDS"
   run_step "travel-time build" "$BIN" travel -requests "$REQUESTS" -supply "$SUPPLY" -settings "$SETTINGS" \
-    -seed-caches "$CELL_CACHE" -private-cache "$PRIVATE" -output "$TRAVEL"
+    -seed-caches "$SEEDS" -private-cache "$PRIVATE" -output "$TRAVEL"
   log "travel-time build done"
 fi
 

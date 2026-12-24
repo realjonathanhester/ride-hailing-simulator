@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/realjonathanhester/ride-hailing-simulator/model"
 	"github.com/realjonathanhester/ride-hailing-simulator/optimal"
@@ -136,7 +142,7 @@ func runTravel(args []string) error {
 			return err
 		}
 		defer router.Close()
-		if err := fetchMissing(router, in, t, *chunk); err != nil {
+		if err := fetchMissing(retryingRouter{router}, in, t, *chunk); err != nil {
 			return err
 		}
 	}
@@ -153,7 +159,7 @@ func runTravel(args []string) error {
 // fetchMissing asks OSRM for the costs the table still lacks. It requests
 // blocks of sources (trip destinations and shift starts) to all origins, and
 // the trip legs.
-func fetchMissing(router *osrm.Router, in *optimal.Instance, t *optimal.Travel, chunk int) error {
+func fetchMissing(router legCostRouter, in *optimal.Instance, t *optimal.Travel, chunk int) error {
 	originSet := map[optimal.Point]bool{}
 	var originList []optimal.Point
 	for _, r := range in.Requests {
@@ -265,3 +271,79 @@ func runEvaluate(args []string) error {
 }
 
 var _ = sort.Ints
+
+// Retries of transient OSRM failures in the travel-time build. A /table
+// request that takes longer than the OSRM client's 60 second timeout, or a
+// dropped connection, used to end the whole build. The travel-time build now
+// asks again a limited number of times after a short pause, and logs each
+// retry. routing/osrm is not changed, so the simulator's routing is the same.
+const osrmRetries = 3 // retries after the first failed attempt
+
+// osrmRetryPause is the pause before each retry. It is a variable only so
+// tests can shorten it.
+var osrmRetryPause = 5 * time.Second
+
+// legCostRouter is the part of *osrm.Router that fetchMissing uses.
+type legCostRouter interface {
+	Prefetch(sources, destinations []model.Location, departAt int64) error
+	Estimate(start model.Location, waypoints []model.Location, departAt int64) ([]model.Leg, error)
+}
+
+// retryingRouter repeats a Prefetch or Estimate call that failed with a
+// transient OSRM error. Any other error, and a transient error that is still
+// there after the last retry, is returned as before.
+type retryingRouter struct{ inner legCostRouter }
+
+func (r retryingRouter) Prefetch(sources, destinations []model.Location, departAt int64) error {
+	return retryTransientOSRM("prefetch", func() error { return r.inner.Prefetch(sources, destinations, departAt) })
+}
+
+func (r retryingRouter) Estimate(start model.Location, waypoints []model.Location, departAt int64) ([]model.Leg, error) {
+	var legs []model.Leg
+	err := retryTransientOSRM("estimate", func() error {
+		var err error
+		legs, err = r.inner.Estimate(start, waypoints, departAt)
+		return err
+	})
+	return legs, err
+}
+
+func retryTransientOSRM(what string, call func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := call()
+		if err == nil || attempt >= osrmRetries || !transientOSRMError(err) {
+			if err != nil && attempt > 0 {
+				fmt.Printf("travel times: %s failed after %d attempts: %v\n", what, attempt+1, err)
+			}
+			return err
+		}
+		fmt.Printf("travel times: %s failed with a transient OSRM error: %v; retry %d of %d in %s\n", what, err, attempt+1, osrmRetries, osrmRetryPause)
+		time.Sleep(osrmRetryPause)
+	}
+}
+
+// transientOSRMError reports whether an OSRM error may go away if the same
+// request is sent again: a client timeout, a cancelled or refused connection,
+// a reset or closed connection, a temporary network error, or an HTTP 502,
+// 503 or 504 answer. Errors about the request itself, such as no route or a
+// bad response, are not transient.
+func transientOSRMError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	message := err.Error()
+	for _, code := range []string{"osrm: HTTP 502:", "osrm: HTTP 503:", "osrm: HTTP 504:"} {
+		if strings.Contains(message, code) {
+			return true
+		}
+	}
+	return false
+}
