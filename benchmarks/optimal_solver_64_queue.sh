@@ -23,11 +23,15 @@ mkdir -p "$OUT"
 LOG=$OUT/queue.log
 log() { echo "$(date '+%F %T %Z') $*" >> "$LOG"; }
 
-# own_processes lists this script's process and all of its ancestors, so the
-# busy check never counts the queue itself, the shell that started it, or
-# nohup. Each ancestor's command line can name this script or its directory.
+# own_processes lists the process that runs the busy check and all of its
+# ancestors, so the busy check never counts the queue itself, the shell that
+# started it, or nohup. Each ancestor's command line can name this script or
+# its directory. It starts from BASHPID, not $$, because machine_busy runs
+# busy_processes inside $(...), a subshell whose command line is still this
+# script. $$ is the main script even in a subshell, so starting from $$ left
+# that subshell out and the queue always saw itself as busy.
 own_processes() {
-  local pid=$$
+  local pid=$BASHPID
   while [ -n "$pid" ] && [ "$pid" != "0" ] && [ -r "/proc/$pid/stat" ]; do
     echo "$pid"
     pid=$(sed 's/^.*) //' "/proc/$pid/stat" | awk '{print $2}')
