@@ -58,7 +58,18 @@ Fleet utilization is on-trip seconds, including the dropoff dwell, divided by on
 
 ## Queue
 
-`benchmarks/optimal_solver_64_queue.sh` waits until `/workspace/density_256_requests_per_minute/pipeline_finished` exists and no pipeline driver, job runner or simulator run for that directory is alive, checks again after one minute, then builds travel times and solves at `nice -n 19`. It was not started.
+`benchmarks/optimal_solver_64_queue.sh` no longer waits for `/workspace/density_256_requests_per_minute/pipeline_finished`. The 256 requests/min pipeline stopped at 8:06 PM PT on December 23, 2026, when an out-of-memory kill ended its last run, so that file will never be written.
+
+Instead, the queue starts only when the machine is free. The machine is busy if any of these processes is alive:
+
+- a 256 requests/min pipeline driver script or job runner: `pipeline_after_searches.sh`, `run_jobs_256.py`, `batch_searches.sh` or `fixed_supply_256.py`;
+- any process whose arguments name `/workspace/density_256_requests_per_minute`, including a simulator run for that pipeline;
+- any running simulator, meaning a process whose program name starts with `rhs` and whose arguments include `run`;
+- another optimal-solver run: another copy of the queue script, the `rhs-optimal` binary, or `optimal_solver_64_master.py`.
+
+The check reads `/proc` directly instead of using `pgrep`, and it skips the queue script's own process and all of its ancestors. Those ancestors include the shell that started it and `nohup`, whose command lines can name the script. The queue checks twice, one minute apart, so a gap between two steps is not mistaken for the end.
+
+Before the travel-time build and before the solve, the queue logs available memory. Every heavy step runs through `run_step`. If a step exits with a status above 128, it was killed by a signal, for example signal 9 from the out-of-memory killer, which gives status 137. The queue then logs the step, the signal and the available memory, and stops. The master script passes on a signal that killed one of its solver steps as status 128 plus the signal, instead of exiting with 1. Nothing is retried, and the setup is not changed.
 
 Start it with:
 

@@ -363,4 +363,13 @@ def write_solution(path, columns):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        # A pricing or initial-column step that was killed by a signal, for
+        # example by the out-of-memory killer, ends this script with status
+        # 128 + signal, so the queue script can record that it was killed.
+        if error.returncode < 0:
+            print(f"a solver step was killed by signal {-error.returncode}: {error.cmd}", file=sys.stderr, flush=True)
+            sys.exit(128 - error.returncode)
+        sys.exit(error.returncode)
