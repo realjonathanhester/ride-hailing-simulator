@@ -75,7 +75,7 @@ empty share use car time and distance inside the window; completed, canceled and
 requests made inside it. Nothing is fed back to the simulator. `--verify` checks that the rebuilt
 full-run numbers equal `run_summary.csv`.
 
-Tests: `python3 -m unittest discover -s benchmarks -p 'test_*.py'` (also run by `go test ./tests`).
+Tests: `uv run python -m unittest discover -s benchmarks -p 'test_*.py'` (also run by `go test ./tests`, which uses `uv run` when `uv` is installed and otherwise falls back to `python3`, which must be Python 3.11 or newer). See [Tests](../README.md#tests).
 
 ## Density ladder (research tool, not a benchmark set)
 

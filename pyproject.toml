@@ -1,0 +1,16 @@
+[project]
+name = "ride-hailing-simulator"
+version = "0.1.0"
+description = "Python dependencies for the benchmark tools and their tests"
+requires-python = ">=3.11"
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "scipy",
+]
+
+# The repository is a Go project; the Python files in benchmarks/ are scripts,
+# not an installable package, so uv should only manage the environment.
+[tool.uv]
+package = false

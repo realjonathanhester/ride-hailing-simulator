@@ -84,6 +84,15 @@ go run ./examples/nearestidle -settings examples/nearestidle/settings.toml \
 
 Routers (`runner.RegisterRouter`) and driver behaviors (`runner.RegisterDriverBehavior`) plug in the same way.
 
+## Tests
+
+```sh
+go test ./...                                    # Go tests, including the Python benchmark tests
+uv run python -m unittest discover -s benchmarks -p 'test_*.py'   # Python benchmark tests only
+```
+
+The Python benchmark tools and their tests need Python 3.11 or newer, plus pandas, numpy, scipy and matplotlib. [uv](https://docs.astral.sh/uv/) manages that environment: `pyproject.toml` lists the dependencies, `uv.lock` pins them, and `.python-version` selects Python 3.13. `go test ./...` runs the Python tests through `uv run` when `uv` is on `PATH`, and `uv run` creates `.venv` from `uv.lock` on first use. Without `uv`, `go test ./...` falls back to `python3`, and fails with a clear message if that `python3` is older than 3.11. With `uv`, any benchmark script can be run inside the managed environment, for example `uv run python benchmarks/ramp_supply.py --all benchmarks`.
+
 ## Documentation
 
 - [Overview](docs/overview.md): why a simulator, how inputs and outputs fit together, and the repository layout
