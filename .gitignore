@@ -3,3 +3,5 @@ viewer.toml
 .osrm-data/
 benchmarks/seeds/
 __pycache__/
+.venv/
+*.pyc
