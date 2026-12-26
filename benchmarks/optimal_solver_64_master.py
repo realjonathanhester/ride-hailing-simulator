@@ -69,6 +69,19 @@ class Node:
         self.forced_out = frozenset(forced_out)
 
 
+class SolverOptions:
+    """How every master linear program is solved and logged."""
+
+    def __init__(self, method="highs", time_limit=600.0, display=True):
+        self.method = method
+        self.time_limit = time_limit
+        self.display = display
+        self.solves = 0
+
+
+SOLVER = SolverOptions()
+
+
 class Master:
     def __init__(self, requests, shifts, columns):
         self.n = requests
@@ -116,12 +129,27 @@ class Master:
         A_eq = sp.csc_matrix((vi, (ri, ci)), shape=(len(forced), len(cols)))
         b_eq = np.ones(len(forced))
         cost = np.array([-float(len(c.trips)) for c in cols])
+        rows = n_ub + len(forced)
+        nonzeros = int(A_ub.nnz + A_eq.nnz)
+        SOLVER.solves += 1
+        solve_number = SOLVER.solves
+        shape = f"{rows} rows, {len(cols)} columns, {nonzeros} nonzeros, method {SOLVER.method}"
+        log(f"master linear program {solve_number} start: {shape}, time limit {SOLVER.time_limit:g} s")
+        started = time.monotonic()
         result = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq if forced else None, b_eq=b_eq if forced else None,
-                         bounds=(0, None), method="highs")
+                         bounds=(0, None), method=SOLVER.method,
+                         options={"disp": SOLVER.display, "time_limit": SOLVER.time_limit})
+        elapsed = time.monotonic() - started
+        objective = f", objective {-result.fun:.6f}" if result.status == 0 else ""
+        log(f"master linear program {solve_number} end: {shape}, status {result.status} ({result.message.strip()})"
+            f"{objective}, elapsed {elapsed:.3f} s")
         if result.status == 2:
             return None
+        if result.status == 1:
+            raise RuntimeError(f"master linear program {solve_number} stopped at its time limit of "
+                               f"{SOLVER.time_limit:g} s without an optimal solution: {shape}; {result.message.strip()}")
         if result.status != 0:
-            raise RuntimeError(f"master LP failed: {result.message}")
+            raise RuntimeError(f"master linear program {solve_number} failed: {shape}; {result.message}")
         u = -np.asarray(result.ineqlin.marginals)
         v = -np.asarray(result.eqlin.marginals) if forced else np.zeros(0)
         duals = {
@@ -305,7 +333,21 @@ def main():
     parser.add_argument("--wait-cap", default="750")
     parser.add_argument("--p90-limit", default="600")
     parser.add_argument("--skip-b", action="store_true")
+    parser.add_argument("--lp-method", default="highs", choices=["highs", "highs-ds", "highs-ipm"],
+                        help="HiGHS algorithm for every master linear program (default highs, which lets HiGHS choose)")
+    parser.add_argument("--lp-time-limit", type=float, default=600.0,
+                        help="seconds allowed for one master linear program before it fails loudly (default 600)")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--solver-disp", dest="solver_disp", action="store_true", default=True,
+                         help="show the HiGHS log of every master linear program (default)")
+    display.add_argument("--quiet-solver", dest="solver_disp", action="store_false",
+                         help="hide the HiGHS log; the per-solve start and end lines are still written")
     args = parser.parse_args()
+    if not args.lp_time_limit > 0:
+        parser.error("--lp-time-limit must be positive")
+    SOLVER.method = args.lp_method
+    SOLVER.time_limit = args.lp_time_limit
+    SOLVER.display = args.solver_disp
     os.makedirs(args.work, exist_ok=True)
     os.makedirs(args.output, exist_ok=True)
     common = ["-requests", args.requests, "-supply", args.supply, "-settings", args.settings, "-travel", args.travel,
@@ -322,6 +364,8 @@ def main():
         m = sum(1 for _ in csv.DictReader(f))
     master = Master(n, m, columns)
     pricer = Pricer(args.binary, common)
+    log(f"master linear programs: method {SOLVER.method}; time limit {SOLVER.time_limit:g} s; "
+        f"HiGHS log {'on' if SOLVER.display else 'off'}")
     log(f"initial columns: {len(columns)}; requests {n}; shifts {m}")
     value_a, columns_a = branch_and_price(master, pricer, None, args.work, "solve A")
     write_solution(os.path.join(args.output, "solution_a.json"), columns_a)
