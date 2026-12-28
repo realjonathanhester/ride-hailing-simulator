@@ -30,17 +30,33 @@ def log(message):
 
 
 class Pricer:
-    def __init__(self, binary, common):
+    def __init__(self, binary, common, workers=0, progress_interval="5s"):
         self.binary = binary
         self.common = common
+        self.workers = workers
+        self.progress_interval = progress_interval
         self.calls = 0
 
-    def price(self, short, long, forbidden, workdir, tag):
+    def price(self, short, long, forbidden, workdir, tag, positive_only=False):
         request = os.path.join(workdir, f"price_request_{tag}.json")
         response = os.path.join(workdir, f"price_response_{tag}.json")
         with open(request, "w") as f:
-            json.dump({"short": list(map(float, short)), "long": list(map(float, long)), "forbidden": sorted(forbidden)}, f)
-        subprocess.run([self.binary, "price", *self.common, "-input", request, "-output", response], check=True)
+            json.dump({
+                "short": list(map(float, short)),
+                "long": list(map(float, long)),
+                "forbidden": sorted(forbidden),
+                "positive_only": bool(positive_only),
+            }, f)
+        cmd = [self.binary, "price", *self.common, "-input", request, "-output", response]
+        if self.workers > 0:
+            cmd.extend(["-workers", str(self.workers)])
+        if self.progress_interval is not None:
+            cmd.extend(["-progress-interval", str(self.progress_interval)])
+        if positive_only:
+            cmd.append("-positive-only")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        subprocess.run(cmd, check=True)
         with open(response) as f:
             data = json.load(f)
         os.remove(request)
@@ -72,14 +88,119 @@ class Node:
 class SolverOptions:
     """How every master linear program is solved and logged."""
 
-    def __init__(self, method="highs", time_limit=600.0, display=True):
+    def __init__(self, method="highs", time_limit=600.0, display=True,
+                 select_duals=True, dual_time_limit=10.0):
         self.method = method
         self.time_limit = time_limit
         self.display = display
+        self.select_duals = select_duals
+        self.dual_time_limit = dual_time_limit
         self.solves = 0
 
 
 SOLVER = SolverOptions()
+
+
+def pricing_short_weights(u, v, n, forced):
+    short = np.ones(n) - u[:n]
+    for r, j in enumerate(forced):
+        short[j] -= v[r]
+    return short
+
+
+def verify_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_cand, v_cand, tol=1e-6):
+    """Check that (u_cand, v_cand) is dual feasible and optimal for the master LP."""
+    u_arr = np.asarray(u_cand, dtype=float)
+    v_arr = np.asarray(v_cand, dtype=float)
+    if not (np.all(np.isfinite(u_arr)) and np.all(np.isfinite(v_arr))):
+        return False, None, None
+    if np.any(u_arr < -1e-7):
+        return False, None, None
+    u_clean = np.maximum(u_arr, 0.0)
+    if len(cost) > 0:
+        lhs = np.asarray(A_ub.T @ u_clean).ravel()
+        if A_eq is not None and A_eq.shape[0] > 0:
+            lhs = lhs + np.asarray(A_eq.T @ v_arr).ravel()
+        if float(np.min(lhs + cost)) < -tol:
+            return False, None, None
+    dual_obj = float(np.dot(b_ub, u_clean))
+    if b_eq is not None and len(b_eq) > 0:
+        dual_obj += float(np.dot(b_eq, v_arr))
+    if abs(dual_obj - value) > max(1e-5, 1e-6 * abs(value)):
+        return False, None, None
+    return True, u_clean, v_arr
+
+
+def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n, forced, time_limit=10.0):
+    """Pick an equally optimal dual vector with fewer positive pricing weights.
+
+    Minimizes sum_j max(0, 1 - u_j - v_j) subject to dual feasibility on all
+    current columns and dual objective <= value. Verifies feasibility and
+    optimality before accepting; otherwise falls back to (u_orig, v_orig).
+    """
+    n_ub = A_ub.shape[0]
+    n_eq = A_eq.shape[0] if A_eq is not None else 0
+    n_cols = A_ub.shape[1]
+    orig_short = pricing_short_weights(u_orig, v_orig, n, forced)
+    orig_pos = int(np.sum(orig_short > TOL))
+    orig_pos_sum = float(np.sum(np.maximum(orig_short, 0.0)))
+    if orig_pos == 0 or n_cols == 0 or time_limit <= 0:
+        return u_orig, v_orig, "kept-original"
+
+    # Variables: [u (n_ub), v (n_eq), p (n)] where p_j >= 1 - u_j - v_j, p_j >= 0.
+    total_vars = n_ub + n_eq + n
+    c_sel = np.zeros(total_vars)
+    c_sel[:n] = 1e-6
+    c_sel[n:n_ub] = 1e-5
+    c_sel[n_ub + n_eq:] = 1.0
+
+    # Block 1: -A_ub^T u - A_eq^T v <= cost  (dual feasibility for every column)
+    zero_col_p = sp.csc_matrix((n_cols, n))
+    if n_eq > 0:
+        block_feas = sp.hstack([-A_ub.T, -A_eq.T, zero_col_p], format="csc")
+    else:
+        block_feas = sp.hstack([-A_ub.T, zero_col_p], format="csc")
+
+    # Block 2: b_ub^T u + b_eq^T v <= value + 1e-7  (dual optimality)
+    opt_row = np.zeros((1, total_vars))
+    opt_row[0, :n_ub] = b_ub
+    if n_eq > 0:
+        opt_row[0, n_ub:n_ub + n_eq] = b_eq
+    block_opt = sp.csc_matrix(opt_row)
+
+    # Block 3: -u_j - v_j - p_j <= -1.0  for j = 0..n-1
+    ri = list(range(n)) + list(range(n))
+    ci = list(range(n)) + list(range(n_ub + n_eq, n_ub + n_eq + n))
+    vi = [-1.0] * (2 * n)
+    for r, j in enumerate(forced):
+        ri.append(j)
+        ci.append(n_ub + r)
+        vi.append(-1.0)
+    block_pos = sp.csc_matrix((vi, (ri, ci)), shape=(n, total_vars))
+
+    A_sel = sp.vstack([block_feas, block_opt, block_pos], format="csc")
+    b_sel = np.concatenate([cost, [value + 1e-7], -np.ones(n)])
+    bounds = [(0, None)] * n_ub + [(None, None)] * n_eq + [(0, None)] * n
+
+    started = time.monotonic()
+    res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, bounds=bounds, method="highs",
+                  options={"disp": False, "time_limit": time_limit})
+    elapsed = time.monotonic() - started
+    if res.status != 0 or res.x is None:
+        return u_orig, v_orig, f"fallback-status-{res.status} ({elapsed:.3f} s)"
+
+    u_cand = res.x[:n_ub]
+    v_cand = res.x[n_ub:n_ub + n_eq] if n_eq > 0 else np.zeros(0)
+    ok, u_clean, v_clean = verify_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_cand, v_cand)
+    if not ok:
+        return u_orig, v_orig, f"fallback-verify ({elapsed:.3f} s)"
+
+    cand_short = pricing_short_weights(u_clean, v_clean, n, forced)
+    cand_pos = int(np.sum(cand_short > TOL))
+    cand_pos_sum = float(np.sum(np.maximum(cand_short, 0.0)))
+    if cand_pos < orig_pos or (cand_pos == orig_pos and cand_pos_sum < orig_pos_sum - TOL):
+        return u_clean, v_clean, f"selected ({orig_pos}->{cand_pos} positive, {elapsed:.3f} s)"
+    return u_orig, v_orig, f"kept-original ({elapsed:.3f} s)"
 
 
 class Master:
@@ -97,13 +218,9 @@ class Master:
         return False
 
     def solve(self, node, long_limit):
-        """Solve the master LP of a node. Returns (value, x, duals) or None if infeasible."""
+        """Solve the master LP of a node. Returns (value, cols, x, duals) or None if infeasible."""
         cols = [c for c in self.columns if not (set(c.trips) & node.forced_out)]
         forced = sorted(node.forced_in)
-        rows_ub = []
-        b_ub = []
-        # request coverage <= 1, shift use <= 1, long trips <= limit
-        request_rows = {j: k for k, j in enumerate(range(self.n))}
         shift_base = self.n
         long_row = self.n + self.m
         n_ub = self.n + self.m + (1 if long_limit is not None else 0)
@@ -150,15 +267,43 @@ class Master:
                                f"{SOLVER.time_limit:g} s without an optimal solution: {shape}; {result.message.strip()}")
         if result.status != 0:
             raise RuntimeError(f"master linear program {solve_number} failed: {shape}; {result.message}")
-        u = -np.asarray(result.ineqlin.marginals)
-        v = -np.asarray(result.eqlin.marginals) if forced else np.zeros(0)
+        value = -float(result.fun)
+        u = np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
+        v = -np.asarray(result.eqlin.marginals, dtype=float) if forced else np.zeros(0)
+        dual_note = "original"
+        if SOLVER.select_duals:
+            u, v, dual_note = select_optimal_duals(
+                A_ub, b_ub, A_eq if forced else None, b_eq if forced else None,
+                cost, value, u, v, self.n, forced,
+                time_limit=min(SOLVER.dual_time_limit, SOLVER.time_limit),
+            )
         duals = {
             "request": u[:self.n],
             "shift": u[shift_base:shift_base + self.m],
             "long": float(u[long_row]) if long_limit is not None else 0.0,
             "forced": {j: float(v[r]) for r, j in enumerate(forced)},
+            "note": dual_note,
         }
-        return -result.fun, cols, result.x, duals
+        return value, cols, result.x, duals
+
+
+def add_priced_chains(master, chains, shift_duals):
+    added = 0
+    positive_rc = 0
+    best_reduced = 0.0
+    for s, priced in enumerate(chains):
+        trips = priced["chain"]["trips"] or []
+        if not trips:
+            continue
+        reduced = priced["weight"] - shift_duals[s]
+        if reduced > TOL:
+            positive_rc += 1
+            if reduced > best_reduced:
+                best_reduced = reduced
+            column = Column(s, trips, priced["long"])
+            if master.add(column):
+                added += 1
+    return added, positive_rc, best_reduced
 
 
 def column_generation(master, pricer, node, long_limit, workdir, label):
@@ -175,34 +320,40 @@ def column_generation(master, pricer, node, long_limit, workdir, label):
         for j in node.forced_out:
             short[j] = -1e12
             long[j] = -1e12
-        chains = pricer.price(short, long, node.forced_out, workdir, "round")
-        added = 0
-        best_reduced = 0.0
-        for s, priced in enumerate(chains):
-            trips = priced["chain"]["trips"] or []
-            if not trips:
-                continue
-            weight = priced["weight"]
-            reduced = weight - duals["shift"][s]
-            if reduced > 1e-6:
-                best_reduced = max(best_reduced, reduced)
-        # Build columns with long flags by asking the evaluator? The pricer
-        # returns trips only; long flags are computed below from replay via
-        # the evaluate command's chain data. Instead, compute them here with
-        # the helper output written by rhs-optimal price.
-        for s, priced in enumerate(chains):
-            trips = priced["chain"]["trips"] or []
-            if not trips:
-                continue
-            if priced["weight"] - duals["shift"][s] > 1e-6:
-                column = Column(s, trips, priced["long"])
-                if master.add(column):
-                    added += 1
+        allowed_mask = np.ones(master.n, dtype=bool)
+        for j in node.forced_out:
+            allowed_mask[j] = False
+        pos_cnt = int(np.sum(((short > 1e-12) | (long > 1e-12)) & allowed_mask))
+        zero_cnt = int(np.sum((np.abs(short) <= 1e-12) & (np.abs(long) <= 1e-12) & allowed_mask))
+        neg_cnt = int(np.sum((short < -1e-12) & (long < -1e-12) & allowed_mask))
+        allowed_cnt = int(np.sum(allowed_mask))
+        round_num = rounds + 1
+
+        # Pass 1: price on positive-weight requests when that restricts the graph;
+        # always verify with a full exact pass before declaring convergence.
+        use_positive_pass = pos_cnt < allowed_cnt
+        mode = "positive-only" if use_positive_pass else "exact"
+        log(f"{label}: pricing round {round_num} start ({mode}): value {value:.6f}, "
+            f"weights +{pos_cnt}/0:{zero_cnt}/-{neg_cnt}, duals {duals['note']}")
+        started = time.monotonic()
+        chains = pricer.price(short, long, node.forced_out, workdir, "round", positive_only=use_positive_pass)
+        elapsed = time.monotonic() - started
+        added, positive_rc, best_reduced = add_priced_chains(master, chains, duals["shift"])
+        log(f"{label}: pricing round {round_num} end ({mode}): added {added} (positive reduced cost {positive_rc}, "
+            f"max reduced cost {best_reduced:.6f}), elapsed {elapsed:.3f} s")
+
+        if added == 0 and use_positive_pass:
+            log(f"{label}: pricing round {round_num} exact verification start: value {value:.6f}")
+            started = time.monotonic()
+            chains = pricer.price(short, long, node.forced_out, workdir, "round", positive_only=False)
+            elapsed = time.monotonic() - started
+            added, positive_rc, best_reduced = add_priced_chains(master, chains, duals["shift"])
+            log(f"{label}: pricing round {round_num} exact verification end: added {added} "
+                f"(positive reduced cost {positive_rc}, max reduced cost {best_reduced:.6f}), elapsed {elapsed:.3f} s")
+
         rounds += 1
         if added == 0:
             return value, cols, x, duals, rounds
-        if rounds % 10 == 0:
-            log(f"{label}: column generation round {rounds}, value {value:.3f}, added {added}")
 
 
 def self_integer_solve(master, node, long_limit):
@@ -337,6 +488,14 @@ def main():
                         help="HiGHS algorithm for every master linear program (default highs, which lets HiGHS choose)")
     parser.add_argument("--lp-time-limit", type=float, default=600.0,
                         help="seconds allowed for one master linear program before it fails loudly (default 600)")
+    parser.add_argument("--pricing-workers", type=int, default=0,
+                        help="parallel workers for rhs-optimal price (0 uses all available cores)")
+    parser.add_argument("--pricing-progress-interval", default="5s",
+                        help="progress log interval passed to rhs-optimal price (0s disables)")
+    parser.add_argument("--dual-selection-time-limit", type=float, default=10.0,
+                        help="seconds allowed for secondary optimal dual selection (default 10)")
+    parser.add_argument("--no-dual-selection", dest="select_duals", action="store_false", default=True,
+                        help="use HiGHS duals directly without secondary optimal dual selection")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--solver-disp", dest="solver_disp", action="store_true", default=True,
                          help="show the HiGHS log of every master linear program (default)")
@@ -345,9 +504,15 @@ def main():
     args = parser.parse_args()
     if not args.lp_time_limit > 0:
         parser.error("--lp-time-limit must be positive")
+    if args.pricing_workers < 0:
+        parser.error("--pricing-workers must be non-negative")
+    if args.dual_selection_time_limit < 0:
+        parser.error("--dual-selection-time-limit must be non-negative")
     SOLVER.method = args.lp_method
     SOLVER.time_limit = args.lp_time_limit
     SOLVER.display = args.solver_disp
+    SOLVER.select_duals = args.select_duals
+    SOLVER.dual_time_limit = args.dual_selection_time_limit
     os.makedirs(args.work, exist_ok=True)
     os.makedirs(args.output, exist_ok=True)
     common = ["-requests", args.requests, "-supply", args.supply, "-settings", args.settings, "-travel", args.travel,
@@ -363,9 +528,10 @@ def main():
     with open(args.supply) as f:
         m = sum(1 for _ in csv.DictReader(f))
     master = Master(n, m, columns)
-    pricer = Pricer(args.binary, common)
+    pricer = Pricer(args.binary, common, workers=args.pricing_workers,
+                    progress_interval=args.pricing_progress_interval)
     log(f"master linear programs: method {SOLVER.method}; time limit {SOLVER.time_limit:g} s; "
-        f"HiGHS log {'on' if SOLVER.display else 'off'}")
+        f"HiGHS log {'on' if SOLVER.display else 'off'}; dual selection {'on' if SOLVER.select_duals else 'off'}")
     log(f"initial columns: {len(columns)}; requests {n}; shifts {m}")
     value_a, columns_a = branch_and_price(master, pricer, None, args.work, "solve A")
     write_solution(os.path.join(args.output, "solution_a.json"), columns_a)
