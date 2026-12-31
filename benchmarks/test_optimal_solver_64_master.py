@@ -209,12 +209,20 @@ class DualSelectionTest(unittest.TestCase):
         master.add(c_old, round_num=1)
         master.add(c_active, round_num=1)
         master.add(c_recent, round_num=4)
+        # c_old is the only cover of request 1, so it is retained even though it is inactive.
+        purged = master.purge(round_num=5, threshold=2, max_age=2, protected_keys={c_active.key()})
+        self.assertEqual(purged, 0)
+        self.assertIn(c_old.key(), {c.key() for c in master.columns})
+        # Give request 1 another retained cover; now the inactive c_old can go.
+        c_cover = self.mod.Column(1, [1, 2], [False, False])
+        master.add(c_cover, round_num=5)
         purged = master.purge(round_num=5, threshold=2, max_age=2, protected_keys={c_active.key()})
         self.assertEqual(purged, 1)
         keys = {c.key() for c in master.columns}
         self.assertIn(init[0].key(), keys)
         self.assertIn(c_active.key(), keys)
         self.assertIn(c_recent.key(), keys)
+        self.assertIn(c_cover.key(), keys)
         self.assertNotIn(c_old.key(), keys)
 
     def test_stabilization_mispricing_falls_back_to_true_rmp_duals(self):
@@ -254,6 +262,82 @@ class DualSelectionTest(unittest.TestCase):
             self.mod.SOLVER.checkpoint = old_ckpt
             self.mod.SOLVER.integer_bound_every = old_ib
             self.mod.SOLVER.display = old_disp
+
+
+    def test_purge_keeps_a_cover_that_survives_the_forced_out_filter(self):
+        init = [self.mod.Column(0, [0], [False])]
+        master = self.mod.Master(4, 3, init)
+        only_cover = self.mod.Column(1, [3], [False])
+        filtered_cover = self.mod.Column(1, [2, 1], [False, False])
+        surviving_cover = self.mod.Column(2, [2], [False])
+        duplicate = self.mod.Column(2, [0, 2], [False, False])
+        for c in (only_cover, filtered_cover, surviving_cover, duplicate):
+            master.add(c, round_num=1)
+        # Request 2 is covered by filtered_cover, but that column contains forced-out request 1,
+        # so surviving_cover must be kept for request 2. Request 3 is covered only by only_cover.
+        purged = master.purge(round_num=6, threshold=1, max_age=0, forced_out={1})
+        keys = {c.key() for c in master.columns}
+        self.assertGreater(purged, 0)
+        self.assertIn(only_cover.key(), keys)
+        self.assertIn(surviving_cover.key(), keys)
+        self.assertNotIn(duplicate.key(), keys)
+
+    def test_artificial_columns_keep_a_node_feasible_until_pricing_finds_a_cover(self):
+        # Request 1 has no column at all; the node forces request 1 in.
+        master = self.mod.Master(2, 1, [self.mod.Column(0, [0], [False])])
+        node = self.mod.Node(forced_in={1})
+        solved = master.solve(node, None)
+        self.assertIsNotNone(solved)
+        value, cols, x, duals, rc, artificial_used = solved
+        self.assertAlmostEqual(artificial_used, 1.0, places=6)
+
+        class CoverPricer:
+            def __init__(self):
+                self.calls = 0
+
+            def price(self, short, long_w, forbidden, workdir, tag, positive_only=False):
+                self.calls += 1
+                return [{"weight": float(short[1]), "chain": {"trips": [1]}, "long": [False]}]
+
+        old = (self.mod.SOLVER.checkpoint, self.mod.SOLVER.display, self.mod.SOLVER.integer_bound_every)
+        try:
+            self.mod.SOLVER.checkpoint = False
+            self.mod.SOLVER.display = False
+            self.mod.SOLVER.integer_bound_every = 0
+            res = self.mod.column_generation(master, CoverPricer(), node, None, tempfile.gettempdir(), "test")
+            self.assertIsNotNone(res, "node with a coverable forced request was declared infeasible")
+            self.assertEqual(res["status"], "optimal")
+            self.assertAlmostEqual(res["value"], 1.0, places=6)
+            self.assertIn((0, (1,)), master.keys)
+
+            # Same node, but no chain can cover request 1: pricing proves infeasibility.
+            master2 = self.mod.Master(2, 1, [self.mod.Column(0, [0], [False])])
+
+            class EmptyPricer:
+                def __init__(self):
+                    self.calls = 0
+
+                def price(self, short, long_w, forbidden, workdir, tag, positive_only=False):
+                    self.calls += 1
+                    return [{"weight": 0.0, "chain": {"trips": []}, "long": []}]
+
+            res2 = self.mod.column_generation(master2, EmptyPricer(), node, None, tempfile.gettempdir(), "test")
+            self.assertIsNone(res2)
+        finally:
+            (self.mod.SOLVER.checkpoint, self.mod.SOLVER.display, self.mod.SOLVER.integer_bound_every) = old
+
+    def test_integer_solution_feasible_rejects_conflicts_and_missing_forced_requests(self):
+        a = self.mod.Column(0, [0, 1], [False, False])
+        b = self.mod.Column(0, [2], [True])
+        c = self.mod.Column(1, [1], [False])
+        node = self.mod.Node()
+        self.assertTrue(self.mod.integer_solution_feasible([a], node, None))
+        self.assertFalse(self.mod.integer_solution_feasible([a, b], node, None))  # same shift
+        self.assertFalse(self.mod.integer_solution_feasible([a, c], node, None))  # request 1 twice
+        self.assertFalse(self.mod.integer_solution_feasible([a], self.mod.Node(forced_in={2}), None))
+        self.assertFalse(self.mod.integer_solution_feasible([a], self.mod.Node(forced_out={1}), None))
+        self.assertFalse(self.mod.integer_solution_feasible([b], node, 0))  # long limit exceeded
+        self.assertTrue(self.mod.integer_solution_feasible([b], node, 1))
 
 
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
@@ -418,6 +502,85 @@ class OptimalSolverTest(unittest.TestCase):
         self.assertEqual(s2["status"], "optimal")
         self.assertEqual(s2["solve_a_completed"], brute_a)
         self.assertEqual(s2["solve_b_completed"], brute_b)
+
+
+    def test_purge_then_branch_matches_brute_force(self):
+        # Seed 34 with 8 requests and 4 shifts purges columns and branches at the root.
+        folder, common = self.make(34, 8, 4)
+        brute_a, brute_b = self.brute(common)
+        result, output = self.solve(folder, common, "--purge-threshold", "1", "--purge-age", "0",
+                                    "--stabilization-alpha", "0", "--quiet-solver")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("purged ", result.stdout, "the test instance did not trigger a purge")
+        nodes = [line for line in result.stdout.splitlines() if "branch and price finished" in line]
+        self.assertTrue(any(" 1 nodes," not in line for line in nodes), "the test instance did not branch")
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            summary = json.load(f)
+        self.assertEqual(summary["status"], "optimal")
+        self.assertEqual(summary["solve_a_completed"], brute_a)
+        self.assertEqual(summary["solve_b_completed"], brute_b)
+
+    def test_checkpoint_records_inputs_and_refuses_different_inputs(self):
+        folder, common = self.make(106, 8, 3)
+        brute_a, _ = self.brute(common)
+        requests_path, supply_path, settings_path, travel = common[1], common[3], common[5], common[7]
+        output = os.path.join(folder, "results_inputs")
+        work = os.path.join(folder, "work_inputs")
+        base = [sys.executable, MASTER, "--binary", self.binary, "--requests", requests_path, "--supply", supply_path,
+                "--settings", settings_path, "--travel", travel, "--output", output, "--work", work, "--quiet-solver"]
+        r1 = subprocess.run(base + ["--skip-b", "--max-rounds", "1"], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        with open(os.path.join(work, "checkpoint.json")) as f:
+            ckpt = json.load(f)
+        for name in ("requests", "supply", "settings", "travel"):
+            self.assertEqual(len(ckpt["inputs"][name]["sha256"]), 64)
+        self.assertTrue(os.path.exists(os.path.join(work, "travel_hash_cache.json")))
+
+        # Change the supply file contents: resume must be refused.
+        with open(supply_path) as f:
+            supply_text = f.read()
+        with open(supply_path, "w") as f:
+            f.write(supply_text.replace("s0", "s9", 1))
+        r2 = subprocess.run(base, capture_output=True, text=True)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("checkpoint refused", r2.stdout + r2.stderr)
+        with open(supply_path, "w") as f:
+            f.write(supply_text)
+
+        # An old checkpoint without recorded inputs is refused, and stamping it allows the resume.
+        del ckpt["inputs"]
+        with open(os.path.join(work, "checkpoint.json"), "w") as f:
+            json.dump(ckpt, f)
+        r3 = subprocess.run(base, capture_output=True, text=True)
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("checkpoint refused", r3.stdout + r3.stderr)
+        stamp = subprocess.run([sys.executable, os.path.join(HERE, "stamp_optimal_solver_checkpoint_inputs.py"),
+                                "--checkpoint", os.path.join(work, "checkpoint.json"), "--requests", requests_path,
+                                "--supply", supply_path, "--settings", settings_path, "--travel", travel,
+                                "--wait-cap", "750", "--p90-limit", "600"], capture_output=True, text=True)
+        self.assertEqual(stamp.returncode, 0, stamp.stdout + stamp.stderr)
+        r4 = subprocess.run(base, capture_output=True, text=True)
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        self.assertIn("checkpoint loaded:", r4.stdout)
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            s4 = json.load(f)
+        self.assertEqual(s4["solve_a_completed"], brute_a)
+
+    def test_solve_b_checkpoint_is_not_overwritten_by_solve_a(self):
+        folder, common = self.make(107, 8, 3)
+        requests_path, supply_path, settings_path, travel = common[1], common[3], common[5], common[7]
+        work = os.path.join(folder, "work_b")
+        os.makedirs(work, exist_ok=True)
+        marker = os.path.join(work, "checkpoint_solve_b.json")
+        with open(marker, "w") as f:
+            json.dump({"phase": "solve B candidate 1 (long limit 0)", "marker": True}, f)
+        result = subprocess.run([sys.executable, MASTER, "--binary", self.binary, "--requests", requests_path,
+                                 "--supply", supply_path, "--settings", settings_path, "--travel", travel,
+                                 "--output", os.path.join(folder, "results_b"), "--work", work, "--skip-b",
+                                 "--quiet-solver"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(marker) as f:
+            self.assertTrue(json.load(f).get("marker"))
 
 
 if __name__ == "__main__":
