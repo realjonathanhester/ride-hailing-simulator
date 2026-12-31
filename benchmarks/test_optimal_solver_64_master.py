@@ -159,6 +159,103 @@ class DualSelectionTest(unittest.TestCase):
         self.assertFalse(ok)
 
 
+    def test_select_optimal_duals_sparse_complementary_slackness(self):
+        n, m = 5, 1
+        cols = [
+            self.mod.Column(0, [0], [False]),
+            self.mod.Column(0, [0, 1], [False, False]),
+            self.mod.Column(0, [0, 1, 2], [False, False, False]),
+            self.mod.Column(0, [0, 1, 2, 3], [False, False, False, False]),
+        ]
+        n_ub = n + m
+        ri, ci, vi = [], [], []
+        for k, c in enumerate(cols):
+            for j in c.trips:
+                ri.append(j); ci.append(k); vi.append(1.0)
+            ri.append(n + c.shift); ci.append(k); vi.append(1.0)
+        A_ub = sp.csc_matrix((vi, (ri, ci)), shape=(n_ub, len(cols)))
+        b_ub = np.ones(n_ub)
+        cost = np.array([-float(len(c.trips)) for c in cols])
+        x = np.array([0.0, 0.0, 0.0, 1.0])
+        u_orig = np.array([4.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        v_orig = np.zeros(0)
+
+        u_new, v_new, note = self.mod.select_optimal_duals(
+            A_ub, b_ub, None, None, cost, 4.0, u_orig, v_orig, n, [], time_limit=5.0, x=x
+        )
+        self.assertIn("selected", note)
+        ok, _, _ = self.mod.verify_optimal_duals(A_ub, b_ub, None, None, cost, 4.0, u_new, v_new)
+        self.assertTrue(ok)
+        short = self.mod.pricing_short_weights(u_new, v_new, n, [])
+        self.assertEqual(int(np.sum(short > 1e-6)), 1)
+
+    def test_compute_lagrangian_bound_matches_master_plus_positive_rc(self):
+        u_req = np.array([1.0, 0.5, 0.0])
+        u_shift = np.array([1.0, 0.5])
+        chains = [
+            {"weight": 2.5},  # rc = +1.5
+            {"weight": 0.2},  # rc = -0.3 (clamped to 0)
+        ]
+        # Z_RMP = sum(u_req) + sum(u_shift) = 1.5 + 1.5 = 3.0; plus positive rc 1.5 => 4.5
+        bound = self.mod.compute_lagrangian_bound(chains, u_req, u_shift, 0.0, {}, None)
+        self.assertAlmostEqual(bound, 4.5, places=9)
+
+    def test_master_purge_retains_initial_active_and_recent_columns(self):
+        init = [self.mod.Column(0, [0], [False])]
+        master = self.mod.Master(4, 2, init)
+        c_old = self.mod.Column(0, [1], [False])
+        c_active = self.mod.Column(0, [2], [False])
+        c_recent = self.mod.Column(1, [3], [False])
+        master.add(c_old, round_num=1)
+        master.add(c_active, round_num=1)
+        master.add(c_recent, round_num=4)
+        purged = master.purge(round_num=5, threshold=2, max_age=2, protected_keys={c_active.key()})
+        self.assertEqual(purged, 1)
+        keys = {c.key() for c in master.columns}
+        self.assertIn(init[0].key(), keys)
+        self.assertIn(c_active.key(), keys)
+        self.assertIn(c_recent.key(), keys)
+        self.assertNotIn(c_old.key(), keys)
+
+    def test_stabilization_mispricing_falls_back_to_true_rmp_duals(self):
+        # Craft a 2-request, 1-shift problem where initial column serves [0],
+        # and the missing column [0, 1] has positive RC on the true RMP dual,
+        # while a mock pricer returns empty on smoothed duals and [0, 1] on true RMP duals.
+        master = self.mod.Master(2, 1, [self.mod.Column(0, [0], [False])])
+        calls = []
+
+        class FakePricer:
+            def __init__(self):
+                self.calls = 0
+
+            def price(self, short, long_w, forbidden, workdir, tag, positive_only=False):
+                self.calls += 1
+                calls.append((list(short), positive_only))
+                # Only return the improving column [0, 1] when short[1] > 0.9 (true RMP dual has u[1]=0 -> short[1]=1)
+                if short[1] > 0.9 and len(master.columns) == 1:
+                    return [{"weight": float(short[0] + short[1]), "chain": {"trips": [0, 1]}, "long": [False, False]}]
+                return [{"weight": 0.0, "chain": {"trips": []}, "long": []}]
+
+        old_alpha = self.mod.SOLVER.stabilization_alpha
+        old_ckpt = self.mod.SOLVER.checkpoint
+        old_ib = self.mod.SOLVER.integer_bound_every
+        old_disp = self.mod.SOLVER.display
+        try:
+            self.mod.SOLVER.stabilization_alpha = 0.5
+            self.mod.SOLVER.checkpoint = False
+            self.mod.SOLVER.integer_bound_every = 0
+            self.mod.SOLVER.display = False
+            pricer = FakePricer()
+            res = self.mod.column_generation(master, pricer, self.mod.Node(), None, tempfile.gettempdir(), "test")
+            self.assertEqual(res["status"], "optimal")
+            self.assertAlmostEqual(res["value"], 2.0, places=6)
+        finally:
+            self.mod.SOLVER.stabilization_alpha = old_alpha
+            self.mod.SOLVER.checkpoint = old_ckpt
+            self.mod.SOLVER.integer_bound_every = old_ib
+            self.mod.SOLVER.display = old_disp
+
+
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
 class OptimalSolverTest(unittest.TestCase):
     @classmethod
@@ -257,6 +354,70 @@ class OptimalSolverTest(unittest.TestCase):
         result, _ = self.solve(folder, common, "--lp-time-limit", "1e-9")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("time limit", result.stdout + result.stderr)
+
+
+    def test_column_generation_with_purging_and_stabilization_matches_brute_force(self):
+        for seed in (101, 102, 104):
+            folder, common = self.make(seed, 8, 3)
+            brute_a, brute_b = self.brute(common)
+            result, output = self.solve(
+                folder, common,
+                "--purge-threshold", "4", "--purge-age", "0",
+                "--stabilization-alpha", "0.6",
+                "--integer-bound-every", "2",
+                "--quiet-solver",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with open(os.path.join(output, "solve_summary.json")) as f:
+                summary = json.load(f)
+            self.assertEqual(summary["status"], "optimal")
+            self.assertEqual(summary["solve_a_completed"], brute_a)
+            self.assertEqual(summary["solve_b_completed"], brute_b)
+            self.assertIn("round end:", result.stdout)
+            self.assertIn("bound:", result.stdout)
+            self.assertIn("solver completed:", result.stdout)
+
+    def test_checkpoint_save_and_resume_reaches_exact_brute_force_optimum(self):
+        folder, common = self.make(105, 8, 3)
+        brute_a, brute_b = self.brute(common)
+        requests_path, supply_path, settings_path, travel = common[1], common[3], common[5], common[7]
+        output = os.path.join(folder, "results_resume")
+        work = os.path.join(folder, "work_resume")
+        ckpt = os.path.join(work, "checkpoint.json")
+
+        # Run 1: stop after 1 round, saving checkpoint (must not claim optimality if not converged).
+        r1 = subprocess.run([
+            sys.executable, MASTER, "--binary", self.binary,
+            "--requests", requests_path, "--supply", supply_path,
+            "--settings", settings_path, "--travel", travel,
+            "--output", output, "--work", work, "--skip-b",
+            "--max-rounds", "1", "--quiet-solver",
+        ], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertTrue(os.path.exists(ckpt), "checkpoint.json was not written")
+        self.assertIn("checkpoint saved:", r1.stdout)
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            s1 = json.load(f)
+        self.assertIn(s1["status"], ("optimal", "stopped_with_proven_gap"))
+        self.assertLessEqual(s1["solve_a_lower_bound"], brute_a)
+        self.assertGreaterEqual(s1["solve_a_upper_bound"], brute_a)
+
+        # Run 2: resume from checkpoint without max-rounds and match brute force exactly.
+        r2 = subprocess.run([
+            sys.executable, MASTER, "--binary", self.binary,
+            "--requests", requests_path, "--supply", supply_path,
+            "--settings", settings_path, "--travel", travel,
+            "--output", output, "--work", work,
+            "--quiet-solver",
+        ], capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("checkpoint loaded:", r2.stdout)
+        self.assertIn("solver completed:", r2.stdout)
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            s2 = json.load(f)
+        self.assertEqual(s2["status"], "optimal")
+        self.assertEqual(s2["solve_a_completed"], brute_a)
+        self.assertEqual(s2["solve_b_completed"], brute_b)
 
 
 if __name__ == "__main__":

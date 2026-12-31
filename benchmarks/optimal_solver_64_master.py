@@ -11,6 +11,7 @@ trips can be completed with at most L(C) = C - ceil(0.9 C) trips whose wait
 exceeds the p90 limit.
 """
 import argparse
+import csv
 import json
 import math
 import os
@@ -69,12 +70,19 @@ class Column:
     __slots__ = ("shift", "trips", "long")
 
     def __init__(self, shift, trips, long):
-        self.shift = shift
-        self.trips = list(trips)
-        self.long = list(long)
+        self.shift = int(shift)
+        self.trips = [int(t) for t in trips]
+        self.long = [bool(x) for x in long]
 
     def key(self):
         return (self.shift, tuple(self.trips))
+
+    def to_list(self):
+        return [self.shift, self.trips, self.long]
+
+    @classmethod
+    def from_list(cls, item):
+        return cls(item[0], item[1], item[2])
 
 
 class Node:
@@ -86,15 +94,30 @@ class Node:
 
 
 class SolverOptions:
-    """How every master linear program is solved and logged."""
+    """How every master linear program and column generation loop runs."""
 
     def __init__(self, method="highs", time_limit=600.0, display=True,
-                 select_duals=True, dual_time_limit=10.0):
+                 select_duals=True, dual_time_limit=10.0,
+                 stabilization_alpha=0.5, purge_threshold=15000,
+                 purge_age=2, purge_rc_threshold=0.05,
+                 integer_bound_every=5, integer_bound_time_limit=15.0,
+                 checkpoint=True, checkpoint_file=None,
+                 max_rounds=0, stop_gap=0):
         self.method = method
         self.time_limit = time_limit
         self.display = display
         self.select_duals = select_duals
         self.dual_time_limit = dual_time_limit
+        self.stabilization_alpha = stabilization_alpha
+        self.purge_threshold = purge_threshold
+        self.purge_age = purge_age
+        self.purge_rc_threshold = purge_rc_threshold
+        self.integer_bound_every = integer_bound_every
+        self.integer_bound_time_limit = integer_bound_time_limit
+        self.checkpoint = checkpoint
+        self.checkpoint_file = checkpoint_file
+        self.max_rounds = max_rounds
+        self.stop_gap = stop_gap
         self.solves = 0
 
 
@@ -131,12 +154,16 @@ def verify_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_cand, v_cand, to
     return True, u_clean, v_arr
 
 
-def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n, forced, time_limit=10.0):
+def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n, forced,
+                         time_limit=10.0, x=None):
     """Pick an equally optimal dual vector with fewer positive pricing weights.
 
-    Minimizes sum_j max(0, 1 - u_j - v_j) subject to dual feasibility on all
-    current columns and dual objective <= value. Verifies feasibility and
-    optimality before accepting; otherwise falls back to (u_orig, v_orig).
+    Minimizes sum_j max(0, 1 - u_j - v_j) subject to dual feasibility and
+    optimality on all current columns. When the primal solution x is provided,
+    dual optimality is enforced via sparse complementary slackness (u_i = 0 on
+    slack inequality rows and equality on active columns), avoiding a dense
+    optimality row. Always verifies feasibility and optimality before accepting;
+    otherwise falls back to (u_orig, v_orig).
     """
     n_ub = A_ub.shape[0]
     n_eq = A_eq.shape[0] if A_eq is not None else 0
@@ -154,21 +181,7 @@ def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n,
     c_sel[n:n_ub] = 1e-5
     c_sel[n_ub + n_eq:] = 1.0
 
-    # Block 1: -A_ub^T u - A_eq^T v <= cost  (dual feasibility for every column)
-    zero_col_p = sp.csc_matrix((n_cols, n))
-    if n_eq > 0:
-        block_feas = sp.hstack([-A_ub.T, -A_eq.T, zero_col_p], format="csc")
-    else:
-        block_feas = sp.hstack([-A_ub.T, zero_col_p], format="csc")
-
-    # Block 2: b_ub^T u + b_eq^T v <= value + 1e-7  (dual optimality)
-    opt_row = np.zeros((1, total_vars))
-    opt_row[0, :n_ub] = b_ub
-    if n_eq > 0:
-        opt_row[0, n_ub:n_ub + n_eq] = b_eq
-    block_opt = sp.csc_matrix(opt_row)
-
-    # Block 3: -u_j - v_j - p_j <= -1.0  for j = 0..n-1
+    # Block pos: -u_j - v_j - p_j <= -1.0 for j = 0..n-1
     ri = list(range(n)) + list(range(n))
     ci = list(range(n)) + list(range(n_ub + n_eq, n_ub + n_eq + n))
     vi = [-1.0] * (2 * n)
@@ -178,13 +191,63 @@ def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n,
         vi.append(-1.0)
     block_pos = sp.csc_matrix((vi, (ri, ci)), shape=(n, total_vars))
 
-    A_sel = sp.vstack([block_feas, block_opt, block_pos], format="csc")
-    b_sel = np.concatenate([cost, [value + 1e-7], -np.ones(n)])
-    bounds = [(0, None)] * n_ub + [(None, None)] * n_eq + [(0, None)] * n
-
     started = time.monotonic()
-    res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, bounds=bounds, method="highs",
-                  options={"disp": False, "time_limit": time_limit})
+    if x is not None:
+        # Sparse complementary slackness formulation (exact by strong duality):
+        # 1) u_i == 0 whenever b_ub[i] - (A_ub @ x)[i] > 1e-6
+        # 2) (A_ub^T u + A_eq^T v)_k == -cost_k for active columns (x[k] > 1e-7)
+        # 3) -(A_ub^T u + A_eq^T v)_k <= cost_k for inactive columns (x[k] <= 1e-7)
+        x_arr = np.asarray(x, dtype=float)
+        usage = np.asarray(A_ub @ x_arr).ravel()
+        slack = b_ub - usage
+        active_cols = np.where(x_arr > 1e-7)[0]
+        inactive_cols = np.where(x_arr <= 1e-7)[0]
+
+        bounds = [(0.0, 0.0) if slack[i] > 1e-6 else (0.0, None) for i in range(n_ub)]
+        bounds += [(None, None)] * n_eq + [(0.0, None)] * n
+
+        A_eq_sel = None
+        b_eq_sel = None
+        if len(active_cols) > 0:
+            zero_act_p = sp.csc_matrix((len(active_cols), n))
+            if n_eq > 0:
+                A_eq_sel = sp.hstack([A_ub[:, active_cols].T, A_eq[:, active_cols].T, zero_act_p], format="csc")
+            else:
+                A_eq_sel = sp.hstack([A_ub[:, active_cols].T, zero_act_p], format="csc")
+            b_eq_sel = -cost[active_cols]
+
+        if len(inactive_cols) > 0:
+            zero_inact_p = sp.csc_matrix((len(inactive_cols), n))
+            if n_eq > 0:
+                block_inact = sp.hstack([-A_ub[:, inactive_cols].T, -A_eq[:, inactive_cols].T, zero_inact_p], format="csc")
+            else:
+                block_inact = sp.hstack([-A_ub[:, inactive_cols].T, zero_inact_p], format="csc")
+            A_sel = sp.vstack([block_inact, block_pos], format="csc")
+            b_sel = np.concatenate([cost[inactive_cols], -np.ones(n)])
+        else:
+            A_sel = block_pos
+            b_sel = -np.ones(n)
+
+        res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, A_eq=A_eq_sel, b_eq=b_eq_sel,
+                      bounds=bounds, method="highs",
+                      options={"disp": False, "time_limit": time_limit})
+    else:
+        zero_col_p = sp.csc_matrix((n_cols, n))
+        if n_eq > 0:
+            block_feas = sp.hstack([-A_ub.T, -A_eq.T, zero_col_p], format="csc")
+        else:
+            block_feas = sp.hstack([-A_ub.T, zero_col_p], format="csc")
+        opt_row = np.zeros((1, total_vars))
+        opt_row[0, :n_ub] = b_ub
+        if n_eq > 0:
+            opt_row[0, n_ub:n_ub + n_eq] = b_eq
+        block_opt = sp.csc_matrix(opt_row)
+        A_sel = sp.vstack([block_feas, block_opt, block_pos], format="csc")
+        b_sel = np.concatenate([cost, [value + 1e-7], -np.ones(n)])
+        bounds = [(0, None)] * n_ub + [(None, None)] * n_eq + [(0, None)] * n
+        res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, bounds=bounds, method="highs",
+                      options={"disp": False, "time_limit": time_limit})
+
     elapsed = time.monotonic() - started
     if res.status != 0 or res.x is None:
         return u_orig, v_orig, f"fallback-status-{res.status} ({elapsed:.3f} s)"
@@ -203,22 +266,74 @@ def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n,
     return u_orig, v_orig, f"kept-original ({elapsed:.3f} s)"
 
 
+def compute_lagrangian_bound(chains, u_req, u_shift, u_long, u_forced, long_limit):
+    """Lagrangian upper bound for any non-negative dual vector when pricing is exact.
+
+    L(u, v) = sum_j u_j + u_long * L + sum_{j in forced} v_j + sum_s max(u_shift[s], weight_s*).
+    When (u, v) is master-optimal, this equals Z_RMP + sum_s max(0, max_rc_s).
+    """
+    bound = float(np.sum(u_req))
+    if long_limit is not None:
+        bound += float(u_long) * float(long_limit)
+    if u_forced:
+        bound += float(sum(u_forced.values()))
+    for s, priced in enumerate(chains):
+        w = float(priced.get("weight", 0.0))
+        us = float(u_shift[s])
+        bound += w if w > us else us
+    return bound
+
+
 class Master:
     def __init__(self, requests, shifts, columns):
         self.n = requests
         self.m = shifts
-        self.columns = columns
-        self.keys = {c.key() for c in columns}
+        self.columns = list(columns)
+        self.initial_count = len(self.columns)
+        self.keys = {c.key() for c in self.columns}
+        self.last_active = {c.key(): 0 for c in self.columns}
 
-    def add(self, column):
-        if column.key() not in self.keys and column.trips:
-            self.keys.add(column.key())
+    def add(self, column, round_num=0):
+        k = column.key()
+        if k not in self.keys and column.trips:
+            self.keys.add(k)
             self.columns.append(column)
+            self.last_active[k] = round_num
             return True
         return False
 
+    def mark_active(self, cols, x, reduced_costs, round_num, rc_threshold=0.05):
+        for k, col in enumerate(cols):
+            if x[k] > 1e-7 or reduced_costs[k] > -rc_threshold:
+                self.last_active[col.key()] = round_num
+
+    def purge(self, round_num, threshold, max_age=2, protected_keys=()):
+        """Remove non-basic columns with persistently negative reduced cost.
+
+        Exact: initial columns, currently active columns, incumbent columns,
+        and recently active/near-active columns are always retained. Any
+        purged column needed later is regenerated by exact pricing.
+        """
+        if threshold <= 0 or len(self.columns) <= threshold:
+            return 0
+        protected = set(protected_keys)
+        kept = []
+        removed = 0
+        for idx, col in enumerate(self.columns):
+            k = col.key()
+            if (idx < self.initial_count or k in protected
+                    or (round_num - self.last_active.get(k, 0)) <= max_age):
+                kept.append(col)
+            else:
+                removed += 1
+        if removed > 0:
+            self.columns = kept
+            self.keys = {c.key() for c in kept}
+            self.last_active = {c.key(): self.last_active.get(c.key(), 0) for c in kept}
+        return removed
+
     def solve(self, node, long_limit):
-        """Solve the master LP of a node. Returns (value, cols, x, duals) or None if infeasible."""
+        """Solve the master LP of a node. Returns (value, cols, x, duals, rc) or None if infeasible."""
         cols = [c for c in self.columns if not (set(c.trips) & node.forced_out)]
         forced = sorted(node.forced_in)
         shift_base = self.n
@@ -237,7 +352,6 @@ class Master:
         b_ub = np.ones(n_ub)
         if long_limit is not None:
             b_ub[long_row] = long_limit
-        # forced served: coverage == 1
         ri, ci, vi = [], [], []
         for r, j in enumerate(forced):
             for k, c in enumerate(cols):
@@ -257,6 +371,14 @@ class Master:
                          bounds=(0, None), method=SOLVER.method,
                          options={"disp": SOLVER.display, "time_limit": SOLVER.time_limit})
         elapsed = time.monotonic() - started
+        if result.status == 1 and SOLVER.time_limit >= 10.0 and elapsed < 0.5 * SOLVER.time_limit:
+            log(f"master linear program {solve_number} hit wall-clock time limit after only {elapsed:.3f} s monotonic "
+                f"(possible host pause); retrying once")
+            started = time.monotonic()
+            result = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq if forced else None, b_eq=b_eq if forced else None,
+                             bounds=(0, None), method=SOLVER.method,
+                             options={"disp": SOLVER.display, "time_limit": SOLVER.time_limit})
+            elapsed = time.monotonic() - started
         objective = f", objective {-result.fun:.6f}" if result.status == 0 else ""
         log(f"master linear program {solve_number} end: {shape}, status {result.status} ({result.message.strip()})"
             f"{objective}, elapsed {elapsed:.3f} s")
@@ -276,7 +398,11 @@ class Master:
                 A_ub, b_ub, A_eq if forced else None, b_eq if forced else None,
                 cost, value, u, v, self.n, forced,
                 time_limit=min(SOLVER.dual_time_limit, SOLVER.time_limit),
+                x=result.x,
             )
+        rc = -cost - np.asarray(A_ub.T @ u).ravel()
+        if forced:
+            rc = rc - np.asarray(A_eq.T @ v).ravel()
         duals = {
             "request": u[:self.n],
             "shift": u[shift_base:shift_base + self.m],
@@ -284,79 +410,354 @@ class Master:
             "forced": {j: float(v[r]) for r, j in enumerate(forced)},
             "note": dual_note,
         }
-        return value, cols, result.x, duals
+        return value, cols, result.x, duals, rc
 
 
-def add_priced_chains(master, chains, shift_duals):
+def chain_reduced_cost(shift, trips, long_flags, duals):
+    """Exact reduced cost of a column with respect to a master dual dict."""
+    req = duals["request"]
+    forced = duals["forced"]
+    long_dual = duals["long"]
+    rc = float(len(trips)) - float(duals["shift"][shift])
+    for idx, j in enumerate(trips):
+        rc -= float(req[j])
+        if j in forced:
+            rc -= float(forced[j])
+        if long_dual != 0.0 and long_flags[idx]:
+            rc -= long_dual
+    return rc
+
+
+def add_priced_chains(master, chains, rmp_duals, round_num=0, pricing_shift_duals=None):
+    """Add priced chains whose true RMP reduced cost is strictly positive."""
     added = 0
     positive_rc = 0
-    best_reduced = 0.0
+    best_rmp_rc = 0.0
+    best_pricing_rc = 0.0
     for s, priced in enumerate(chains):
         trips = priced["chain"]["trips"] or []
         if not trips:
             continue
-        reduced = priced["weight"] - shift_duals[s]
-        if reduced > TOL:
+        long_flags = priced["long"]
+        if pricing_shift_duals is not None:
+            p_rc = float(priced["weight"]) - float(pricing_shift_duals[s])
+            if p_rc > best_pricing_rc:
+                best_pricing_rc = p_rc
+        rc_rmp = chain_reduced_cost(s, trips, long_flags, rmp_duals)
+        if rc_rmp > TOL:
             positive_rc += 1
-            if reduced > best_reduced:
-                best_reduced = reduced
-            column = Column(s, trips, priced["long"])
-            if master.add(column):
+            if rc_rmp > best_rmp_rc:
+                best_rmp_rc = rc_rmp
+            column = Column(s, trips, long_flags)
+            if master.add(column, round_num=round_num):
                 added += 1
-    return added, positive_rc, best_reduced
+    if pricing_shift_duals is None:
+        best_pricing_rc = best_rmp_rc
+    return added, positive_rc, best_rmp_rc, best_pricing_rc
 
 
-def column_generation(master, pricer, node, long_limit, workdir, label):
+def build_pricing_weights(master_n, duals, forced_out):
+    short = np.ones(master_n) - duals["request"]
+    for j, dv in duals["forced"].items():
+        short[j] -= dv
+    long = short - duals["long"]
+    for j in forced_out:
+        short[j] = -1e12
+        long[j] = -1e12
+    return short, long
+
+
+def blend_duals(u_hat, u_rmp, alpha):
+    if u_hat is None or alpha <= 0.0:
+        return {
+            "request": u_rmp["request"].copy(),
+            "shift": u_rmp["shift"].copy(),
+            "long": float(u_rmp["long"]),
+            "forced": dict(u_rmp["forced"]),
+            "note": u_rmp.get("note", "original"),
+        }
+    beta = 1.0 - alpha
+    forced = {}
+    for j, dv in u_rmp["forced"].items():
+        forced[j] = alpha * float(u_hat["forced"].get(j, dv)) + beta * float(dv)
+    return {
+        "request": alpha * u_hat["request"] + beta * u_rmp["request"],
+        "shift": alpha * u_hat["shift"] + beta * u_rmp["shift"],
+        "long": alpha * float(u_hat["long"]) + beta * float(u_rmp["long"]),
+        "forced": forced,
+        "note": f"smoothed(alpha={alpha:g},{u_rmp.get('note', '')})",
+    }
+
+
+def save_checkpoint(path, phase, long_limit, master, round_num, lp_value,
+                    proven_ub, best_lb, best_lb_columns, u_hat):
+    payload = {
+        "version": 1,
+        "phase": phase,
+        "long_limit": long_limit,
+        "n": master.n,
+        "m": master.m,
+        "initial_count": master.initial_count,
+        "round": round_num,
+        "lp_value": lp_value,
+        "proven_ub": proven_ub,
+        "best_lb": best_lb,
+        "columns": [c.to_list() for c in master.columns],
+        "last_active": [master.last_active.get(c.key(), 0) for c in master.columns],
+        "best_lb_columns": [c.to_list() for c in best_lb_columns],
+        "u_hat": None if u_hat is None else {
+            "request": u_hat["request"].tolist(),
+            "shift": u_hat["shift"].tolist(),
+            "long": float(u_hat["long"]),
+            "forced": {str(k): float(v) for k, v in u_hat["forced"].items()},
+        },
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(payload, f)
+    os.replace(tmp, path)
+    log(f"checkpoint saved: path {path}, phase {phase}, round {round_num}, columns {len(master.columns)}, "
+        f"lp_value {lp_value:.6f}, proven_lb {best_lb}, proven_ub {proven_ub:.6f}")
+
+
+def load_checkpoint(path, phase, long_limit, master):
+    if not path or not os.path.exists(path):
+        return None
+    with open(path) as f:
+        data = json.load(f)
+    if (data.get("phase") != phase or data.get("long_limit") != long_limit
+            or data.get("n") != master.n or data.get("m") != master.m):
+        return None
+    cols = [Column.from_list(item) for item in data["columns"]]
+    master.columns = cols
+    master.initial_count = int(data.get("initial_count", master.initial_count))
+    master.keys = {c.key() for c in cols}
+    last_active_list = data.get("last_active", [0] * len(cols))
+    master.last_active = {cols[i].key(): int(last_active_list[i]) for i in range(len(cols))}
+    best_lb_cols = [Column.from_list(item) for item in data.get("best_lb_columns", [])]
+    u_hat_raw = data.get("u_hat")
+    u_hat = None
+    if u_hat_raw is not None:
+        u_hat = {
+            "request": np.asarray(u_hat_raw["request"], dtype=float),
+            "shift": np.asarray(u_hat_raw["shift"], dtype=float),
+            "long": float(u_hat_raw["long"]),
+            "forced": {int(k): float(v) for k, v in u_hat_raw.get("forced", {}).items()},
+            "note": "checkpoint",
+        }
+    state = {
+        "round": int(data.get("round", 0)),
+        "proven_ub": float(data.get("proven_ub", float(master.n))),
+        "best_lb": int(data.get("best_lb", -1)),
+        "best_lb_columns": best_lb_cols,
+        "u_hat": u_hat,
+    }
+    log(f"checkpoint loaded: path {path}, phase {phase}, round {state['round']}, columns {len(master.columns)}, "
+        f"proven_lb {state['best_lb']}, proven_ub {state['proven_ub']:.6f}")
+    return state
+
+
+def column_generation(master, pricer, node, long_limit, workdir, label,
+                      checkpoint_path=None):
+    is_root = not node.forced_in and not node.forced_out
+    use_ckpt = bool(SOLVER.checkpoint and is_root and checkpoint_path)
     rounds = 0
+    proven_ub = float(master.n - len(node.forced_out))
+    best_lb = -1
+    best_lb_columns = []
+    u_hat = None
+
+    if use_ckpt:
+        loaded = load_checkpoint(checkpoint_path, label, long_limit, master)
+        if loaded is not None:
+            rounds = loaded["round"]
+            proven_ub = min(proven_ub, loaded["proven_ub"])
+            best_lb = loaded["best_lb"]
+            best_lb_columns = loaded["best_lb_columns"]
+            u_hat = loaded["u_hat"]
+
+    allowed_mask = np.ones(master.n, dtype=bool)
+    for j in node.forced_out:
+        allowed_mask[j] = False
+    allowed_cnt = int(np.sum(allowed_mask))
+
     while True:
         solved = master.solve(node, long_limit)
         if solved is None:
             return None
-        value, cols, x, duals = solved
-        short = np.ones(master.n) - duals["request"]
-        for j, dv in duals["forced"].items():
-            short[j] -= dv
-        long = short - duals["long"]
-        for j in node.forced_out:
-            short[j] = -1e12
-            long[j] = -1e12
-        allowed_mask = np.ones(master.n, dtype=bool)
-        for j in node.forced_out:
-            allowed_mask[j] = False
-        pos_cnt = int(np.sum(((short > 1e-12) | (long > 1e-12)) & allowed_mask))
-        zero_cnt = int(np.sum((np.abs(short) <= 1e-12) & (np.abs(long) <= 1e-12) & allowed_mask))
-        neg_cnt = int(np.sum((short < -1e-12) & (long < -1e-12) & allowed_mask))
-        allowed_cnt = int(np.sum(allowed_mask))
+        value, cols, x, duals, rc = solved
         round_num = rounds + 1
+        master.mark_active(cols, x, rc, round_num, rc_threshold=SOLVER.purge_rc_threshold)
 
-        # Pass 1: price on positive-weight requests when that restricts the graph;
-        # always verify with a full exact pass before declaring convergence.
-        use_positive_pass = pos_cnt < allowed_cnt
-        mode = "positive-only" if use_positive_pass else "exact"
-        log(f"{label}: pricing round {round_num} start ({mode}): value {value:.6f}, "
-            f"weights +{pos_cnt}/0:{zero_cnt}/-{neg_cnt}, duals {duals['note']}")
-        started = time.monotonic()
-        chains = pricer.price(short, long, node.forced_out, workdir, "round", positive_only=use_positive_pass)
-        elapsed = time.monotonic() - started
-        added, positive_rc, best_reduced = add_priced_chains(master, chains, duals["shift"])
-        log(f"{label}: pricing round {round_num} end ({mode}): added {added} (positive reduced cost {positive_rc}, "
-            f"max reduced cost {best_reduced:.6f}), elapsed {elapsed:.3f} s")
+        # Periodically solve the restricted master MILP for a proven integer lower bound.
+        if (SOLVER.integer_bound_every > 0
+                and (round_num % SOLVER.integer_bound_every == 0 or round_num == 1)):
+            t_milp = time.monotonic()
+            integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit)
+            milp_elapsed = time.monotonic() - t_milp
+            if integer is not None:
+                lb_val = int(round(integer[0]))
+                if lb_val > best_lb:
+                    best_lb = lb_val
+                    best_lb_columns = integer[1]
+                log(f"{label}: integer lower bound round {round_num}: value {lb_val} (best {best_lb}), elapsed {milp_elapsed:.3f} s")
 
-        if added == 0 and use_positive_pass:
-            log(f"{label}: pricing round {round_num} exact verification start: value {value:.6f}")
+        # Exact early stop if proven integer LB meets floor(proven UB).
+        if best_lb >= 0 and best_lb >= math.floor(proven_ub + 1e-6):
+            log(f"bound: {label} round {round_num} lp_value {value:.6f} proven_lb {best_lb} "
+                f"proven_ub {proven_ub:.6f} proven_gap 0 (exact early stop)")
+            return {
+                "status": "optimal",
+                "value": float(best_lb),
+                "cols": best_lb_columns,
+                "x": np.ones(len(best_lb_columns)),
+                "duals": duals,
+                "rounds": rounds,
+                "proven_ub": proven_ub,
+                "best_lb": best_lb,
+                "best_lb_columns": best_lb_columns,
+            }
+
+        # Exact column purging of persistently negative reduced-cost non-basic columns.
+        protected_keys = {cols[k].key() for k in range(len(cols)) if x[k] > 1e-7}
+        protected_keys.update(c.key() for c in best_lb_columns)
+        purged = master.purge(round_num, SOLVER.purge_threshold,
+                              max_age=SOLVER.purge_age, protected_keys=protected_keys)
+        if purged > 0:
+            log(f"{label}: purged {purged} inactive columns at round {round_num}, retained {len(master.columns)}")
+
+        alpha = SOLVER.stabilization_alpha if u_hat is not None else 0.0
+        pricing_duals = blend_duals(u_hat, duals, alpha) if alpha > 0.0 else duals
+        used_smoothed = alpha > 0.0
+
+        def run_pricing_pass(p_duals, pass_tag, force_exact=False):
+            short, long_w = build_pricing_weights(master.n, p_duals, node.forced_out)
+            pos_cnt = int(np.sum(((short > 1e-12) | (long_w > 1e-12)) & allowed_mask))
+            zero_cnt = int(np.sum((np.abs(short) <= 1e-12) & (np.abs(long_w) <= 1e-12) & allowed_mask))
+            neg_cnt = int(np.sum((short < -1e-12) & (long_w < -1e-12) & allowed_mask))
+            use_pos = (not force_exact) and (pos_cnt < allowed_cnt)
+            mode = "positive-only" if use_pos else "exact"
+            log(f"{label}: pricing round {round_num} start ({mode}, {pass_tag}): value {value:.6f}, "
+                f"weights +{pos_cnt}/0:{zero_cnt}/-{neg_cnt}, duals {p_duals['note']}")
             started = time.monotonic()
-            chains = pricer.price(short, long, node.forced_out, workdir, "round", positive_only=False)
+            chains = pricer.price(short, long_w, node.forced_out, workdir, "round", positive_only=use_pos)
             elapsed = time.monotonic() - started
-            added, positive_rc, best_reduced = add_priced_chains(master, chains, duals["shift"])
+            lag = compute_lagrangian_bound(chains, p_duals["request"], p_duals["shift"],
+                                           p_duals["long"], p_duals["forced"], long_limit)
+            added, positive_rc, best_rmp_rc, best_p_rc = add_priced_chains(
+                master, chains, duals, round_num=round_num,
+                pricing_shift_duals=p_duals["shift"],
+            )
+            log(f"{label}: pricing round {round_num} end ({mode}, {pass_tag}): added {added} "
+                f"(positive reduced cost {positive_rc}, max reduced cost {best_rmp_rc:.6f}, "
+                f"pricing max reduced cost {best_p_rc:.6f}), elapsed {elapsed:.3f} s")
+            return added, positive_rc, best_rmp_rc, lag, (not use_pos)
+
+        added, positive_rc, best_reduced, lag_val, was_exact = run_pricing_pass(
+            pricing_duals, "smoothed" if used_smoothed else "rmp", force_exact=False
+        )
+        if was_exact:
+            proven_ub = min(proven_ub, lag_val)
+
+        # Mispricing fallback: if smoothed duals found no positive-RC column for the true RMP,
+        # re-price directly with the true RMP duals before checking convergence.
+        if added == 0 and used_smoothed:
+            log(f"{label}: pricing round {round_num} mispricing fallback to true master duals")
+            added, positive_rc, best_reduced, lag_val, was_exact = run_pricing_pass(
+                duals, "rmp-fallback", force_exact=False
+            )
+            if was_exact:
+                proven_ub = min(proven_ub, lag_val)
+            u_hat = {
+                "request": duals["request"].copy(),
+                "shift": duals["shift"].copy(),
+                "long": float(duals["long"]),
+                "forced": dict(duals["forced"]),
+                "note": "rmp",
+            }
+        elif used_smoothed:
+            u_hat = {
+                "request": pricing_duals["request"].copy(),
+                "shift": pricing_duals["shift"].copy(),
+                "long": float(pricing_duals["long"]),
+                "forced": dict(pricing_duals["forced"]),
+                "note": "smoothed",
+            }
+        else:
+            u_hat = {
+                "request": duals["request"].copy(),
+                "shift": duals["shift"].copy(),
+                "long": float(duals["long"]),
+                "forced": dict(duals["forced"]),
+                "note": "rmp",
+            }
+
+        # Always verify with a full exact pass on the true RMP duals before declaring convergence.
+        if added == 0 and not was_exact:
+            log(f"{label}: pricing round {round_num} exact verification start: value {value:.6f}")
+            added, positive_rc, best_reduced, lag_val, was_exact = run_pricing_pass(
+                duals, "exact-verify", force_exact=True
+            )
+            proven_ub = min(proven_ub, lag_val)
             log(f"{label}: pricing round {round_num} exact verification end: added {added} "
-                f"(positive reduced cost {positive_rc}, max reduced cost {best_reduced:.6f}), elapsed {elapsed:.3f} s")
+                f"(positive reduced cost {positive_rc}, max reduced cost {best_reduced:.6f})")
 
         rounds += 1
+        ub_int = math.floor(proven_ub + 1e-6)
+        proven_gap = (ub_int - best_lb) if best_lb >= 0 else None
+        gap_str = str(max(0, proven_gap)) if proven_gap is not None else "unknown"
+        log(f"bound: {label} round {rounds} lp_value {value:.6f} proven_lb {best_lb} "
+            f"proven_ub {proven_ub:.6f} proven_gap {gap_str} lagrangian_estimate {lag_val:.6f}")
+        log(f"round end: {label} round {rounds} columns {len(master.columns)} added {added} "
+            f"lp_value {value:.6f} max_reduced_cost {best_reduced:.6f}")
+
+        if use_ckpt:
+            save_checkpoint(checkpoint_path, label, long_limit, master, rounds,
+                            value, proven_ub, best_lb, best_lb_columns, u_hat)
+
         if added == 0:
-            return value, cols, x, duals, rounds
+            proven_ub = min(proven_ub, value)
+            return {
+                "status": "optimal",
+                "value": value,
+                "cols": cols,
+                "x": x,
+                "duals": duals,
+                "rounds": rounds,
+                "proven_ub": proven_ub,
+                "best_lb": best_lb,
+                "best_lb_columns": best_lb_columns,
+            }
+
+        hit_max_rounds = SOLVER.max_rounds > 0 and rounds >= SOLVER.max_rounds
+        hit_stop_gap = (SOLVER.stop_gap > 0 and proven_gap is not None and proven_gap <= SOLVER.stop_gap)
+        if hit_max_rounds or hit_stop_gap:
+            if best_lb < 0:
+                integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit)
+                if integer is not None:
+                    best_lb = int(round(integer[0]))
+                    best_lb_columns = integer[1]
+            ub_int = math.floor(proven_ub + 1e-6)
+            final_gap = max(0, ub_int - best_lb) if best_lb >= 0 else None
+            if use_ckpt:
+                save_checkpoint(checkpoint_path, label, long_limit, master, rounds,
+                                value, proven_ub, best_lb, best_lb_columns, u_hat)
+            log(f"bound: {label} stopped at round {rounds} lp_value {value:.6f} proven_lb {best_lb} "
+                f"proven_ub {proven_ub:.6f} proven_gap {final_gap}")
+            return {
+                "status": "stopped_with_proven_gap",
+                "value": value,
+                "cols": cols,
+                "x": x,
+                "duals": duals,
+                "rounds": rounds,
+                "proven_ub": proven_ub,
+                "best_lb": best_lb,
+                "best_lb_columns": best_lb_columns,
+            }
 
 
-def self_integer_solve(master, node, long_limit):
+def self_integer_solve(master, node, long_limit, time_limit=None):
     from scipy.optimize import milp, LinearConstraint, Bounds
     cols = [c for c in master.columns if not (set(c.trips) & node.forced_out)]
     if not cols:
@@ -381,12 +782,15 @@ def self_integer_solve(master, node, long_limit):
     for j in node.forced_in:
         lower[j] = 1.0
     constraints = LinearConstraint(A, lower, upper)
+    options = {}
+    if time_limit is not None and time_limit > 0:
+        options["time_limit"] = time_limit
     result = milp(c=-np.array([float(len(c.trips)) for c in cols]), constraints=constraints,
-                  integrality=np.ones(len(cols)), bounds=Bounds(0, 1))
-    if result.status != 0:
+                  integrality=np.ones(len(cols)), bounds=Bounds(0, 1), options=options)
+    if result.x is None or result.status not in (0, 1):
         return None
     chosen = [cols[k] for k in range(len(cols)) if result.x[k] > 0.5]
-    return -result.fun, chosen
+    return float(sum(len(c.trips) for c in chosen)), chosen
 
 
 def integral_solution(cols, x):
@@ -405,31 +809,52 @@ def coverage(master, cols, x):
     return cover
 
 
-def branch_and_price(master, pricer, long_limit, workdir, label, incumbent=None):
-    """Exact branch and price. Returns (best value, best columns)."""
+def branch_and_price(master, pricer, long_limit, workdir, label, incumbent=None, checkpoint_path=None):
+    """Exact branch and price. Returns dict with status, value, columns, and bounds."""
     best_value = -1.0
     best_columns = []
     if incumbent is not None:
         best_value = incumbent
+    root_ub = float(master.n)
+    root_lp = None
     stack = [Node()]
     nodes = 0
     while stack:
         node = stack.pop()
         nodes += 1
-        result = column_generation(master, pricer, node, long_limit, workdir, label)
+        result = column_generation(master, pricer, node, long_limit, workdir, label,
+                                   checkpoint_path=checkpoint_path if nodes == 1 else None)
         if result is None:
             continue
-        value, cols, x, duals, rounds = result
+        if result["best_lb"] > best_value:
+            best_value = float(result["best_lb"])
+            best_columns = result["best_lb_columns"]
+        if nodes == 1:
+            root_ub = min(root_ub, result["proven_ub"])
+            root_lp = result["value"]
+        if result["status"] == "stopped_with_proven_gap":
+            ub_int = math.floor(root_ub + 1e-6)
+            lb_int = int(round(best_value)) if best_value >= 0 else 0
+            gap = max(0, ub_int - lb_int)
+            log(f"{label}: stopped with proven gap, nodes {nodes}, pricing calls {pricer.calls}, "
+                f"proven_lb {lb_int}, proven_ub {ub_int}, proven_gap {gap}")
+            return {
+                "status": "stopped_with_proven_gap",
+                "value": lb_int,
+                "columns": best_columns,
+                "proven_lb": lb_int,
+                "proven_ub": ub_int,
+                "proven_gap": gap,
+                "lp_value": root_lp,
+            }
+        value = result["value"]
+        cols = result["cols"]
+        x = result["x"]
         if value <= best_value + 1e-6:
             continue
         chosen = integral_solution(cols, x)
         cover = coverage(master, cols, x)
         if chosen is None:
-            # The relaxation is fractional. Solve the master as an integer
-            # program over the columns generated so far. Those columns are a
-            # subset of all columns, so its optimum is a lower bound on the
-            # node's integer optimum, while the LP value is an upper bound.
-            # When the two agree, the integer solution is optimal for the node.
             integer = self_integer_solve(master, node, long_limit)
             if integer is not None and integer[0] >= value - 1e-6:
                 chosen = integer[1]
@@ -441,18 +866,12 @@ def branch_and_price(master, pricer, long_limit, workdir, label, incumbent=None)
                 best_value = served
                 best_columns = chosen
             continue
-        # Branch on a request whose coverage is fractional; otherwise on a
-        # column structure where coverage is integral but columns are not.
         fractional = [j for j in range(master.n) if 1e-6 < cover[j] < 1 - 1e-6 and j not in node.forced_in and j not in node.forced_out]
         if fractional:
             j = min(fractional, key=lambda j: abs(cover[j] - 0.5))
             stack.append(Node(node.forced_in, node.forced_out | {j}))
             stack.append(Node(node.forced_in | {j}, node.forced_out))
             continue
-        # Coverage integral but solution fractional: two columns share a
-        # shift or the fractions cancel. Branch on a fractional column by
-        # forcing one of its requests... fall back to branching on a request
-        # served by a fractional column that is not forced.
         candidates = set()
         for k, c in enumerate(cols):
             if 1e-6 < x[k] < 1 - 1e-6:
@@ -464,8 +883,17 @@ def branch_and_price(master, pricer, long_limit, workdir, label, incumbent=None)
         j = sorted(candidates)[0]
         stack.append(Node(node.forced_in, node.forced_out | {j}))
         stack.append(Node(node.forced_in | {j}, node.forced_out))
+    opt_val = int(round(best_value)) if best_value >= 0 else 0
     log(f"{label}: branch and price finished, {nodes} nodes, pricing calls {pricer.calls}, value {best_value}")
-    return best_value, best_columns
+    return {
+        "status": "optimal",
+        "value": opt_val,
+        "columns": best_columns,
+        "proven_lb": opt_val,
+        "proven_ub": opt_val,
+        "proven_gap": 0,
+        "lp_value": root_lp,
+    }
 
 
 def long_limit(c):
@@ -496,6 +924,24 @@ def main():
                         help="seconds allowed for secondary optimal dual selection (default 10)")
     parser.add_argument("--no-dual-selection", dest="select_duals", action="store_false", default=True,
                         help="use HiGHS duals directly without secondary optimal dual selection")
+    parser.add_argument("--stabilization-alpha", type=float, default=0.5,
+                        help="Wentges dual smoothing factor in [0, 1); 0 disables smoothing (default 0.5)")
+    parser.add_argument("--purge-threshold", type=int, default=15000,
+                        help="column pool size above which persistently negative reduced-cost non-basic columns are purged; 0 disables (default 15000)")
+    parser.add_argument("--purge-age", type=int, default=2,
+                        help="rounds an inactive column is retained before purging (default 2)")
+    parser.add_argument("--integer-bound-every", type=int, default=5,
+                        help="solve restricted master integer program every N rounds for a proven lower bound; 0 disables (default 5)")
+    parser.add_argument("--integer-bound-time-limit", type=float, default=15.0,
+                        help="seconds allowed for each periodic restricted master integer solve (default 15)")
+    parser.add_argument("--no-checkpoint", dest="checkpoint", action="store_false", default=True,
+                        help="disable per-round checkpoint saving and automatic resume")
+    parser.add_argument("--checkpoint-file", default=None,
+                        help="explicit checkpoint JSON path (default <work>/checkpoint.json)")
+    parser.add_argument("--max-rounds", type=int, default=0,
+                        help="stop column generation after at most N rounds with a proven gap instead of claiming optimality (0 = unlimited)")
+    parser.add_argument("--stop-gap", type=int, default=0,
+                        help="stop column generation once proven integer gap <= G trips (0 = exact only)")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--solver-disp", dest="solver_disp", action="store_true", default=True,
                          help="show the HiGHS log of every master linear program (default)")
@@ -508,21 +954,40 @@ def main():
         parser.error("--pricing-workers must be non-negative")
     if args.dual_selection_time_limit < 0:
         parser.error("--dual-selection-time-limit must be non-negative")
+    if not (0.0 <= args.stabilization_alpha < 1.0):
+        parser.error("--stabilization-alpha must be in [0, 1)")
+    if args.purge_threshold < 0 or args.purge_age < 0:
+        parser.error("--purge-threshold and --purge-age must be non-negative")
+    if args.integer_bound_every < 0 or args.integer_bound_time_limit < 0:
+        parser.error("--integer-bound-every and --integer-bound-time-limit must be non-negative")
+    if args.max_rounds < 0 or args.stop_gap < 0:
+        parser.error("--max-rounds and --stop-gap must be non-negative")
+
     SOLVER.method = args.lp_method
     SOLVER.time_limit = args.lp_time_limit
     SOLVER.display = args.solver_disp
     SOLVER.select_duals = args.select_duals
     SOLVER.dual_time_limit = args.dual_selection_time_limit
+    SOLVER.stabilization_alpha = args.stabilization_alpha
+    SOLVER.purge_threshold = args.purge_threshold
+    SOLVER.purge_age = args.purge_age
+    SOLVER.integer_bound_every = args.integer_bound_every
+    SOLVER.integer_bound_time_limit = args.integer_bound_time_limit
+    SOLVER.checkpoint = args.checkpoint
+    SOLVER.checkpoint_file = args.checkpoint_file or os.path.join(args.work, "checkpoint.json")
+    SOLVER.max_rounds = args.max_rounds
+    SOLVER.stop_gap = args.stop_gap
+
     os.makedirs(args.work, exist_ok=True)
     os.makedirs(args.output, exist_ok=True)
     common = ["-requests", args.requests, "-supply", args.supply, "-settings", args.settings, "-travel", args.travel,
               "-wait-cap", args.wait_cap, "-p90-limit", args.p90_limit]
     initial = os.path.join(args.work, "initial_columns.json")
-    subprocess.run([args.binary, "initial", *common, "-output", initial], check=True)
+    if not (SOLVER.checkpoint and os.path.exists(initial) and os.path.exists(SOLVER.checkpoint_file)):
+        subprocess.run([args.binary, "initial", *common, "-output", initial], check=True)
     with open(initial) as f:
         data = json.load(f)
     columns = [Column(c["shift"], c["trips"], c["long"]) for c in data["columns"]]
-    import csv
     with open(args.requests) as f:
         n = sum(1 for _ in csv.DictReader(f))
     with open(args.supply) as f:
@@ -531,39 +996,55 @@ def main():
     pricer = Pricer(args.binary, common, workers=args.pricing_workers,
                     progress_interval=args.pricing_progress_interval)
     log(f"master linear programs: method {SOLVER.method}; time limit {SOLVER.time_limit:g} s; "
-        f"HiGHS log {'on' if SOLVER.display else 'off'}; dual selection {'on' if SOLVER.select_duals else 'off'}")
+        f"HiGHS log {'on' if SOLVER.display else 'off'}; dual selection {'on' if SOLVER.select_duals else 'off'}; "
+        f"stabilization alpha {SOLVER.stabilization_alpha:g}; purge threshold {SOLVER.purge_threshold}; "
+        f"checkpoint {'on' if SOLVER.checkpoint else 'off'}")
     log(f"initial columns: {len(columns)}; requests {n}; shifts {m}")
-    value_a, columns_a = branch_and_price(master, pricer, None, args.work, "solve A")
-    write_solution(os.path.join(args.output, "solution_a.json"), columns_a)
-    log(f"solve A: {int(round(value_a))} trips")
-    summary = {"solve_a_completed": int(round(value_a))}
-    if not args.skip_b:
-        # Downward search from the solve A optimum.
+
+    res_a = branch_and_price(master, pricer, None, args.work, "solve A",
+                             checkpoint_path=SOLVER.checkpoint_file)
+    write_solution(os.path.join(args.output, "solution_a.json"), res_a["columns"])
+    log(f"solve A: {res_a['value']} trips (status {res_a['status']}, proven_lb {res_a['proven_lb']}, "
+        f"proven_ub {res_a['proven_ub']}, proven_gap {res_a['proven_gap']})")
+    summary = {
+        "status": res_a["status"],
+        "solve_a_completed": res_a["value"],
+        "solve_a_status": res_a["status"],
+        "solve_a_lower_bound": res_a["proven_lb"],
+        "solve_a_upper_bound": res_a["proven_ub"],
+        "solve_a_proven_gap": res_a["proven_gap"],
+    }
+    if not args.skip_b and res_a["status"] == "optimal":
         best_b = 0
         columns_b = []
-        c = int(round(value_a))
+        c = int(round(res_a["value"]))
         while c > best_b:
             limit = long_limit(c)
-            value, chosen = branch_and_price(master, pricer, limit, args.work, f"solve B candidate {c} (long limit {limit})")
-            value = int(round(value))
+            res_b = branch_and_price(master, pricer, limit, args.work,
+                                     f"solve B candidate {c} (long limit {limit})",
+                                     checkpoint_path=SOLVER.checkpoint_file)
+            if res_b["status"] != "optimal":
+                summary["status"] = res_b["status"]
+                summary["solve_b_status"] = res_b["status"]
+                summary["solve_b_lower_bound"] = res_b["proven_lb"]
+                summary["solve_b_upper_bound"] = res_b["proven_ub"]
+                summary["solve_b_proven_gap"] = res_b["proven_gap"]
+                best_b = res_b["value"]
+                columns_b = res_b["columns"]
+                break
+            value = int(round(res_b["value"]))
             if value >= c:
                 best_b = value
-                columns_b = chosen
+                columns_b = res_b["columns"]
                 break
-            # The maximum with this long limit is below c. Any larger
-            # candidate with a long limit at least this large cannot exceed
-            # value either, so continue downward at c - 1, but skip to value
-            # + 1 if that is smaller: candidates above value are infeasible
-            # when their long limit is >= limit, and long limits are
-            # nondecreasing in C.
             c = min(c - 1, value)
-        if best_b == 0 and c <= 0:
-            pass
         write_solution(os.path.join(args.output, "solution_b.json"), columns_b)
         summary["solve_b_completed"] = best_b
         log(f"solve B: {best_b} trips")
     with open(os.path.join(args.output, "solve_summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
+    log(f"solver completed: status {summary['status']}, solve_a {summary['solve_a_completed']}, "
+        f"proven_gap {summary['solve_a_proven_gap']}")
 
 
 def write_solution(path, columns):
@@ -576,10 +1057,12 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError as error:
-        # A pricing or initial-column step that was killed by a signal, for
-        # example by the out-of-memory killer, ends this script with status
-        # 128 + signal, so the queue script can record that it was killed.
         if error.returncode < 0:
+            log(f"solver failed: a solver step was killed by signal {-error.returncode}: {error.cmd}")
             print(f"a solver step was killed by signal {-error.returncode}: {error.cmd}", file=sys.stderr, flush=True)
             sys.exit(128 - error.returncode)
+        log(f"solver failed: subprocess exited with code {error.returncode}: {error.cmd}")
         sys.exit(error.returncode)
+    except Exception as error:
+        log(f"solver failed: {error}")
+        raise
