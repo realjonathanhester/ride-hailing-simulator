@@ -340,6 +340,100 @@ class DualSelectionTest(unittest.TestCase):
         self.assertTrue(self.mod.integer_solution_feasible([b], node, 1))
 
 
+    def test_dual_selection_retries_with_a_longer_limit_before_falling_back(self):
+        n, m = 5, 1
+        cols = [self.mod.Column(0, list(range(k + 1)), [False] * (k + 1)) for k in range(4)]
+        ri, ci, vi = [], [], []
+        for k, c in enumerate(cols):
+            for j in c.trips:
+                ri.append(j); ci.append(k); vi.append(1.0)
+            ri.append(n + c.shift); ci.append(k); vi.append(1.0)
+        A_ub = sp.csc_matrix((vi, (ri, ci)), shape=(n + m, len(cols)))
+        b_ub = np.ones(n + m)
+        cost = np.array([-float(len(c.trips)) for c in cols])
+        u_orig = np.array([4.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        real_linprog = self.mod.linprog
+        limits = []
+
+        def fake_linprog(*args, **kwargs):
+            limits.append(kwargs["options"]["time_limit"])
+            if len(limits) == 1:
+                return type("Result", (), {"status": 1, "x": None})()
+            return real_linprog(*args, **kwargs)
+
+        self.mod.linprog = fake_linprog
+        try:
+            u_new, _, note = self.mod.select_optimal_duals(
+                A_ub, b_ub, None, None, cost, 4.0, u_orig, np.zeros(0), n, [], time_limit=5.0,
+                x=np.array([0.0, 0.0, 0.0, 1.0]))
+        finally:
+            self.mod.linprog = real_linprog
+        self.assertEqual(limits, [5.0, 15.0])
+        self.assertIn("selected", note)
+        self.assertIn("retried", note)
+        ok, _, _ = self.mod.verify_optimal_duals(A_ub, b_ub, None, None, cost, 4.0, u_new, np.zeros(0))
+        self.assertTrue(ok)
+
+    def test_fallback_duals_do_not_move_the_stability_center(self):
+        mod = self.mod
+        master = mod.Master(3, 1, [mod.Column(0, [0], [False])])
+        centers = []
+        master_round1_center = None
+        priced_notes = []
+        original_blend = mod.blend_duals
+        calls = {"n": 0}
+
+        def fake_select(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n, forced, time_limit=10.0, x=None):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                return u_orig, v_orig, "fallback-status-1 (15.000 s)"
+            return u_orig, v_orig, "selected (1->0 positive, 0.001 s)"
+
+        def spy_blend(u_hat, u_rmp, alpha):
+            centers.append(None if u_hat is None else np.asarray(u_hat["request"]).copy())
+            return original_blend(u_hat, u_rmp, alpha)
+
+        original_copy = mod.copy_duals
+
+        def spy_copy(duals, note=None):
+            nonlocal master_round1_center
+            if master_round1_center is None and note == "rmp":
+                master_round1_center = np.asarray(duals["request"]).copy()
+            return original_copy(duals, note)
+
+        class RecordingPricer:
+            def __init__(self):
+                self.calls = 0
+
+            def price(self, short, long_w, forbidden, workdir, tag, positive_only=False):
+                if len(master.columns) == 1:
+                    return [{"weight": float(short[0] + short[1]), "chain": {"trips": [0, 1]}, "long": [False, False]}]
+                if len(master.columns) == 2:
+                    return [{"weight": float(short[0] + short[1] + short[2]), "chain": {"trips": [0, 1, 2]},
+                             "long": [False, False, False]}]
+                return [{"weight": 0.0, "chain": {"trips": []}, "long": []}]
+
+        old = (mod.SOLVER.checkpoint, mod.SOLVER.display, mod.SOLVER.integer_bound_every, mod.select_optimal_duals, mod.blend_duals, mod.copy_duals)
+        try:
+            mod.SOLVER.checkpoint = False
+            mod.SOLVER.display = False
+            mod.SOLVER.integer_bound_every = 0
+            mod.select_optimal_duals = fake_select
+            mod.blend_duals = spy_blend
+            mod.copy_duals = spy_copy
+            res = mod.column_generation(master, RecordingPricer(), mod.Node(), None, tempfile.gettempdir(), "test")
+        finally:
+            (mod.SOLVER.checkpoint, mod.SOLVER.display, mod.SOLVER.integer_bound_every, mod.select_optimal_duals, mod.blend_duals, mod.copy_duals) = old
+        self.assertEqual(res["status"], "optimal")
+        self.assertAlmostEqual(res["value"], 3.0, places=6)
+        # Round 2 fell back, so round 3 must blend with the round 1 center, not with fallback duals.
+        self.assertGreaterEqual(calls["n"], 3)
+        # Round 2 priced with the center instead of blending, and round 3 blended
+        # with that same round 1 center, so the fallback duals never entered it.
+        self.assertEqual(len(centers), 1)
+        np.testing.assert_allclose(centers[0], np.asarray(master_round1_center))
+
+
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
 class OptimalSolverTest(unittest.TestCase):
     @classmethod
@@ -581,6 +675,35 @@ class OptimalSolverTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with open(marker) as f:
             self.assertTrue(json.load(f).get("marker"))
+
+
+    def test_resume_resets_a_stability_center_contaminated_by_fallback_duals(self):
+        folder, common = self.make(108, 8, 3)
+        brute_a, brute_b = self.brute(common)
+        requests_path, supply_path, settings_path, travel = common[1], common[3], common[5], common[7]
+        output = os.path.join(folder, "results_center")
+        work = os.path.join(folder, "work_center")
+        base = [sys.executable, MASTER, "--binary", self.binary, "--requests", requests_path, "--supply", supply_path,
+                "--settings", settings_path, "--travel", travel, "--output", output, "--work", work, "--quiet-solver"]
+        r1 = subprocess.run(base + ["--skip-b", "--max-rounds", "1"], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        ckpt_path = os.path.join(work, "checkpoint.json")
+        with open(ckpt_path) as f:
+            ckpt = json.load(f)
+        # A center like the raw fallback duals: most request duals zero, a few very large.
+        ckpt["u_hat"] = {"request": [0.0] * 8, "shift": [0.0] * 3, "long": 0.0, "forced": {}}
+        ckpt["u_hat"]["request"][0] = 8.0
+        with open(ckpt_path, "w") as f:
+            json.dump(ckpt, f)
+        r2 = subprocess.run(base, capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("checkpoint loaded:", r2.stdout)
+        self.assertIn("checkpoint center reset:", r2.stdout)
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            summary = json.load(f)
+        self.assertEqual(summary["status"], "optimal")
+        self.assertEqual(summary["solve_a_completed"], brute_a)
+        self.assertEqual(summary["solve_b_completed"], brute_b)
 
 
 if __name__ == "__main__":

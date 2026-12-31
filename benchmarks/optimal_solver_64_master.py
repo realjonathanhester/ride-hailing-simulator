@@ -251,8 +251,23 @@ def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n,
                       options={"disp": False, "time_limit": time_limit})
 
     elapsed = time.monotonic() - started
+    retried = ""
+    if res.status == 1 and time_limit > 0:
+        # The selection hit its time limit. Retry once with three times the
+        # limit before falling back to the raw duals, which are often degenerate.
+        retry_limit = 3.0 * time_limit
+        retry_started = time.monotonic()
+        if x is not None:
+            res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, A_eq=A_eq_sel, b_eq=b_eq_sel,
+                          bounds=bounds, method="highs",
+                          options={"disp": False, "time_limit": retry_limit})
+        else:
+            res = linprog(c_sel, A_ub=A_sel, b_ub=b_sel, bounds=bounds, method="highs",
+                          options={"disp": False, "time_limit": retry_limit})
+        elapsed += time.monotonic() - retry_started
+        retried = f", retried with limit {retry_limit:g} s"
     if res.status != 0 or res.x is None:
-        return u_orig, v_orig, f"fallback-status-{res.status} ({elapsed:.3f} s)"
+        return u_orig, v_orig, f"fallback-status-{res.status} ({elapsed:.3f} s{retried})"
 
     u_cand = res.x[:n_ub]
     v_cand = res.x[n_ub:n_ub + n_eq] if n_eq > 0 else np.zeros(0)
@@ -264,8 +279,41 @@ def select_optimal_duals(A_ub, b_ub, A_eq, b_eq, cost, value, u_orig, v_orig, n,
     cand_pos = int(np.sum(cand_short > TOL))
     cand_pos_sum = float(np.sum(np.maximum(cand_short, 0.0)))
     if cand_pos < orig_pos or (cand_pos == orig_pos and cand_pos_sum < orig_pos_sum - TOL):
-        return u_clean, v_clean, f"selected ({orig_pos}->{cand_pos} positive, {elapsed:.3f} s)"
-    return u_orig, v_orig, f"kept-original ({elapsed:.3f} s)"
+        return u_clean, v_clean, f"selected ({orig_pos}->{cand_pos} positive, {elapsed:.3f} s{retried})"
+    return u_orig, v_orig, f"kept-original ({elapsed:.3f} s{retried})"
+
+
+def duals_are_selected(duals):
+    """True when the duals are verified optimal duals that are not raw fallback duals."""
+    note = str(duals.get("note", ""))
+    return not note.startswith("fallback")
+
+
+def copy_duals(duals, note=None):
+    return {
+        "request": np.asarray(duals["request"], dtype=float).copy(),
+        "shift": np.asarray(duals["shift"], dtype=float).copy(),
+        "long": float(duals["long"]),
+        "forced": dict(duals["forced"]),
+        "note": note if note is not None else duals.get("note", "rmp"),
+    }
+
+
+def center_looks_contaminated(u_hat, n):
+    """Heuristic for a stability center that absorbed raw fallback duals.
+
+    Selected duals on the 64 requests per minute instance leave about 1,800 to
+    2,000 requests with positive pricing weight, while raw fallback duals leave
+    about 5,400 to 6,100. A center with more than half of the requests positive
+    is treated as contaminated. The center only guides pricing, so a wrong
+    decision here changes speed but not exactness.
+    """
+    if u_hat is None:
+        return False
+    short = np.ones(n) - np.asarray(u_hat["request"], dtype=float)[:n]
+    for j, dv in u_hat.get("forced", {}).items():
+        short[j] -= dv
+    return int(np.sum(short > 1e-12)) > n // 2
 
 
 def compute_lagrangian_bound(chains, u_req, u_shift, u_long, u_forced, long_limit):
@@ -619,6 +667,7 @@ def save_checkpoint(path, phase, long_limit, master, round_num, lp_value,
             "shift": u_hat["shift"].tolist(),
             "long": float(u_hat["long"]),
             "forced": {str(k): float(v) for k, v in u_hat["forced"].items()},
+            "note": u_hat.get("note", "checkpoint"),
         },
     }
     tmp = path + ".tmp"
@@ -658,8 +707,12 @@ def load_checkpoint(path, phase, long_limit, master):
             "shift": np.asarray(u_hat_raw["shift"], dtype=float),
             "long": float(u_hat_raw["long"]),
             "forced": {int(k): float(v) for k, v in u_hat_raw.get("forced", {}).items()},
-            "note": "checkpoint",
+            "note": u_hat_raw.get("note", "checkpoint"),
         }
+        if center_looks_contaminated(u_hat, master.n):
+            log(f"checkpoint center reset: path {path}, the stability center has more than "
+                f"{master.n // 2} requests with positive pricing weight, which indicates raw fallback duals")
+            u_hat = None
     state = {
         "round": int(data.get("round", 0)),
         "proven_ub": float(data.get("proven_ub", float(master.n))),
@@ -743,9 +796,19 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
         if purged > 0:
             log(f"{label}: purged {purged} inactive columns at round {round_num}, retained {len(master.columns)}")
 
-        alpha = SOLVER.stabilization_alpha if u_hat is not None else 0.0
-        pricing_duals = blend_duals(u_hat, duals, alpha) if alpha > 0.0 else duals
-        used_smoothed = alpha > 0.0
+        # Raw fallback duals are often degenerate. They never enter the
+        # stability center, and when a previous center exists they are not used
+        # for the first pricing pass either.
+        selected = duals_are_selected(duals)
+        if not selected and u_hat is not None:
+            pricing_duals = copy_duals(u_hat, f"center, selection {duals.get('note', '')}")
+            used_smoothed = True
+            log(f"{label}: pricing round {round_num} dual selection fell back ({duals.get('note', '')}); "
+                f"pricing with the previous stability center")
+        else:
+            alpha = SOLVER.stabilization_alpha if (u_hat is not None and selected) else 0.0
+            pricing_duals = blend_duals(u_hat, duals, alpha) if alpha > 0.0 else duals
+            used_smoothed = alpha > 0.0
 
         def run_pricing_pass(p_duals, pass_tag, force_exact=False):
             short, long_w = build_pricing_weights(master.n, p_duals, node.forced_out)
@@ -785,29 +848,15 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
             )
             if was_exact:
                 proven_ub = min(proven_ub, lag_val)
-            u_hat = {
-                "request": duals["request"].copy(),
-                "shift": duals["shift"].copy(),
-                "long": float(duals["long"]),
-                "forced": dict(duals["forced"]),
-                "note": "rmp",
-            }
+            if selected:
+                u_hat = copy_duals(duals, "rmp")
+            # Otherwise keep the previous center, which did not come from fallback duals.
+        elif not selected:
+            pass  # keep the previous center (possibly none)
         elif used_smoothed:
-            u_hat = {
-                "request": pricing_duals["request"].copy(),
-                "shift": pricing_duals["shift"].copy(),
-                "long": float(pricing_duals["long"]),
-                "forced": dict(pricing_duals["forced"]),
-                "note": "smoothed",
-            }
+            u_hat = copy_duals(pricing_duals, "smoothed")
         else:
-            u_hat = {
-                "request": duals["request"].copy(),
-                "shift": duals["shift"].copy(),
-                "long": float(duals["long"]),
-                "forced": dict(duals["forced"]),
-                "note": "rmp",
-            }
+            u_hat = copy_duals(duals, "rmp")
 
         # Always verify with a full exact pass on the true RMP duals before declaring convergence.
         if added == 0 and not was_exact:
