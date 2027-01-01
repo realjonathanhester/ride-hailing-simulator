@@ -928,7 +928,7 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
         if (SOLVER.integer_bound_every > 0 and not node_artificial
                 and (round_num % SOLVER.integer_bound_every == 0 or round_num == 1)):
             t_milp = time.monotonic()
-            integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit)
+            integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit, x_lp=x, lp_cols=cols, incumbent_cols=best_lb_columns)
             milp_elapsed = time.monotonic() - t_milp
             if integer is not None:
                 lb_val = int(round(integer[0]))
@@ -1077,7 +1077,7 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
                         and not node_artificial)
         if hit_max_rounds or hit_stop_gap:
             if best_lb < 0:
-                integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit)
+                integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit, x_lp=x, lp_cols=cols, incumbent_cols=best_lb_columns)
                 if integer is not None:
                     best_lb = int(round(integer[0]))
                     best_lb_columns = integer[1]
@@ -1101,42 +1101,127 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
             }
 
 
-def self_integer_solve(master, node, long_limit, time_limit=None):
-    from scipy.optimize import milp, LinearConstraint, Bounds
+def greedy_round_lp(cols, x_lp, node, long_limit):
+    """Fast LP-guided greedy rounding returning a verified feasible integer solution."""
+    if not cols or x_lp is None or len(x_lp) != len(cols):
+        return None
+    best_val = -1
+    best_chosen = None
+    for key_fn in (
+        lambda k: (1 if x_lp[k] > 1.0 - 1e-6 else 0, float(x_lp[k]), len(cols[k].trips)),
+        lambda k: (float(x_lp[k]) * len(cols[k].trips), float(x_lp[k])),
+    ):
+        order = sorted(range(len(cols)), key=key_fn, reverse=True)
+        used_req = set()
+        used_shift = set()
+        long_used = 0
+        chosen = []
+        for k in order:
+            c = cols[k]
+            if c.shift in used_shift:
+                continue
+            if any(j in used_req for j in c.trips):
+                continue
+            lc = sum(1 for flag in c.long if flag) if long_limit is not None else 0
+            if long_limit is not None and long_used + lc > long_limit + 1e-9:
+                continue
+            used_shift.add(c.shift)
+            used_req.update(c.trips)
+            long_used += lc
+            chosen.append(c)
+        if integer_solution_feasible(chosen, node, long_limit) and len(used_req) > best_val:
+            best_val = len(used_req)
+            best_chosen = chosen
+    if best_chosen is None:
+        return None
+    return float(best_val), best_chosen
+
+
+def self_integer_solve(master, node, long_limit, time_limit=None,
+                       x_lp=None, lp_cols=None, incumbent_cols=None):
     cols = [c for c in master.columns if not (set(c.trips) & node.forced_out)]
     if not cols:
         if node.forced_in:
             return None
         return 0.0, []
+
+    # Build a verified feasible warm start from the better of the incumbent
+    # and LP-guided greedy rounding.
+    seed_chosen = None
+    seed_val = -1.0
+    if incumbent_cols and integer_solution_feasible(incumbent_cols, node, long_limit):
+        col_keys = {c.key() for c in cols}
+        if all(c.key() in col_keys for c in incumbent_cols):
+            seed_chosen = list(incumbent_cols)
+            seed_val = float(sum(len(c.trips) for c in seed_chosen))
+    if x_lp is not None:
+        ref_cols = lp_cols if lp_cols is not None else cols
+        rounded = greedy_round_lp(ref_cols, x_lp, node, long_limit)
+        if rounded is not None and rounded[0] > seed_val:
+            col_keys = {c.key() for c in cols}
+            if all(c.key() in col_keys for c in rounded[1]):
+                seed_val, seed_chosen = rounded
+
+    h = highspy.Highs()
+    h.setOptionValue("output_flag", False)
+    h.setOptionValue("threads", max(1, SOLVER.pricing_workers) if SOLVER.pricing_workers > 0 else 0)
+    if time_limit is not None and time_limit > 0:
+        h.setOptionValue("time_limit", float(time_limit))
     n_rows = master.n + master.m + (1 if long_limit is not None else 0)
-    ri, ci, vi = [], [], []
-    for k, c in enumerate(cols):
-        for j in c.trips:
-            ri.append(j); ci.append(k); vi.append(1.0)
-        ri.append(master.n + c.shift); ci.append(k); vi.append(1.0)
-        if long_limit is not None:
-            count = sum(1 for x in c.long if x)
-            if count:
-                ri.append(master.n + master.m); ci.append(k); vi.append(float(count))
-    A = sp.csc_matrix((vi, (ri, ci)), shape=(n_rows, len(cols)))
-    lower = np.full(n_rows, -np.inf)
-    upper = np.ones(n_rows)
+    lower = np.full(n_rows, -highspy.kHighsInf, dtype=np.float64)
+    upper = np.ones(n_rows, dtype=np.float64)
     if long_limit is not None:
-        upper[master.n + master.m] = long_limit
+        upper[master.n + master.m] = float(long_limit)
     for j in node.forced_in:
         lower[j] = 1.0
-    constraints = LinearConstraint(A, lower, upper)
-    options = {}
-    if time_limit is not None and time_limit > 0:
-        options["time_limit"] = time_limit
-    result = milp(c=-np.array([float(len(c.trips)) for c in cols]), constraints=constraints,
-                  integrality=np.ones(len(cols)), bounds=Bounds(0, 1), options=options)
-    if result.x is None or result.status not in (0, 1):
+    h.addRows(n_rows, lower, upper, 0,
+              np.array([], dtype=np.int32), np.array([], dtype=np.int32), np.array([], dtype=np.float64))
+    starts = [0]
+    indices = []
+    values = []
+    costs = np.empty(len(cols), dtype=np.float64)
+    for k, c in enumerate(cols):
+        costs[k] = -float(len(c.trips))
+        for j in c.trips:
+            indices.append(j); values.append(1.0)
+        indices.append(master.n + c.shift); values.append(1.0)
+        if long_limit is not None:
+            count = sum(1 for flag in c.long if flag)
+            if count:
+                indices.append(master.n + master.m); values.append(float(count))
+        starts.append(len(indices))
+    h.addCols(len(cols), costs, np.zeros(len(cols), dtype=np.float64), np.ones(len(cols), dtype=np.float64),
+              len(indices), np.array(starts[:-1], dtype=np.int32),
+              np.array(indices, dtype=np.int32), np.array(values, dtype=np.float64))
+    h.changeColsIntegrality(len(cols), np.arange(len(cols), dtype=np.int32),
+                            np.full(len(cols), highspy.HighsVarType.kInteger))
+    if seed_chosen is not None:
+        seed_keys = {c.key() for c in seed_chosen}
+        x_start = np.array([1.0 if c.key() in seed_keys else 0.0 for c in cols], dtype=np.float64)
+        sol_start = highspy.HighsSolution()
+        sol_start.col_value = x_start
+        h.setSolution(sol_start)
+
+    h.run()
+    status = h.getModelStatus()
+    if status not in (highspy.HighsModelStatus.kOptimal, highspy.HighsModelStatus.kTimeLimit):
+        if seed_chosen is not None:
+            return seed_val, seed_chosen
         return None
-    chosen = [cols[k] for k in range(len(cols)) if result.x[k] > 0.5]
-    if result.status == 1 and not integer_solution_feasible(chosen, node, long_limit):
+    sol = h.getSolution()
+    if not sol.value_valid or len(sol.col_value) != len(cols):
+        if seed_chosen is not None:
+            return seed_val, seed_chosen
         return None
-    return float(sum(len(c.trips) for c in chosen)), chosen
+    chosen = [cols[k] for k in range(len(cols)) if sol.col_value[k] > 0.5]
+    if status == highspy.HighsModelStatus.kTimeLimit and not integer_solution_feasible(chosen, node, long_limit):
+        if seed_chosen is not None:
+            return seed_val, seed_chosen
+        return None
+    val = float(sum(len(c.trips) for c in chosen))
+    if seed_chosen is not None and seed_val > val:
+        return seed_val, seed_chosen
+    return val, chosen
 
 
 def integer_solution_feasible(chosen, node, long_limit):

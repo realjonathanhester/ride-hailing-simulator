@@ -531,6 +531,27 @@ class DualSelectionTest(unittest.TestCase):
             mod.SOLVER.display = old_disp
 
 
+    def test_greedy_round_lp_and_warm_started_integer_solve(self):
+        mod = self.mod
+        c0 = mod.Column(0, [0, 1], [False, False])
+        c1 = mod.Column(1, [1, 2], [False, False])
+        c2 = mod.Column(1, [2], [False])
+        master = mod.Master(3, 2, [c0, c1, c2])
+        node = mod.Node()
+        rounded = mod.greedy_round_lp(master.columns, np.array([0.8, 0.5, 0.5]), node, None)
+        self.assertIsNotNone(rounded)
+        self.assertEqual(int(round(rounded[0])), 3)
+        self.assertTrue(mod.integer_solution_feasible(rounded[1], node, None))
+
+        res = mod.self_integer_solve(master, node, None, time_limit=5.0,
+                                     x_lp=np.array([0.8, 0.5, 0.5]),
+                                     lp_cols=master.columns,
+                                     incumbent_cols=[c0, c2])
+        self.assertIsNotNone(res)
+        self.assertEqual(int(round(res[0])), 3)
+        self.assertTrue(mod.integer_solution_feasible(res[1], node, None))
+
+
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
 class OptimalSolverTest(unittest.TestCase):
     @classmethod
