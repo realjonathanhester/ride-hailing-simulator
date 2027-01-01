@@ -115,7 +115,16 @@
     {
       "requests_per_minute": 256,
       "slug": "256-requests-per-minute",
-      "published": false
+      "published": true,
+      "fleet_size": 6415,
+      "run_directory": "/workspace/density_256_requests_per_minute/search_cells/rate_256_replicate_0/multiple_30.72_replicate_0/k_6415/output",
+      "sha256": {
+        "trips.csv": "05d86fc4820a00bd40659df5a06a467112e41d013fcfa02b352a60b47476269f",
+        "supply_event_log.csv": "3d3e28c74cc436fab8e023e1342ebfb7d255ccd4e66db39d4b87e84833bf3642",
+        "supply_summary.csv": "864cab43ecdaa9be9480df5744584da4d72e34ade64cf7ce099204561601e3b9",
+        "run_summary.csv": "eb463baea7c166d8336de8915f554983d9b109cfdd98afb027c6b25166670877",
+        "run_metadata.csv": "aee82d9a13eb3a6c632730c77933cc80dcfcdf01306ecfa4fb471eaa67230cda"
+      }
     }
   ]
 }

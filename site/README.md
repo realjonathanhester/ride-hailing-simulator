@@ -10,21 +10,20 @@ top-level folder because it is a deployment of the viewer, not part of the Go pa
 | `/<level>/` | Dashboard |
 | `/<level>/playback`, `/<level>/trips`, `/<level>/supply` | Playback, trips and cars |
 
-`<level>` is `1-request-per-minute`, then `2-requests-per-minute` and so on for 4, 8, 16, 32, 64 and 128.
+`<level>` is `1-request-per-minute`, then `2-requests-per-minute` and so on for 4, 8, 16, 32, 64, 128 and 256.
 
 ## What is committed and what is not
 
 Committed: `worker.js`, `wrangler.toml`, `web/` (index page and `hosted.js`), `export/`, `test/` and `manifest.json`.
 
-Not committed: `dist/`, about 890 files and 1.15 GB. `export/` writes it from the run output directories named in
+Not committed: `dist/`, about 1,660 files and 2.5 GB. `export/` writes it from the run output directories named in
 `manifest.json`, and `wrangler deploy` uploads it as Worker assets. The export takes the UI from `viewer/ui` and every response from
 the viewer's own HTTP handlers, so the numbers are the ones `rhs view` shows. It checks each input file's SHA-256 first and fails if
 any output file is over the 25 MiB asset limit. No R2 bucket is needed.
 
 The runs are the replicate 0 runs at K* (the smallest probed fleet meeting the service bar) of the road-routed (OSRM) rate ladder
 summarised in `reports/insights_data/density_ladder_osrm_rates/`. Their raw outputs are **not in git**; today they are only under
-`/workspace/rate_ladder_plan/ladder_run/cells` on the machine that ran them. Keep that directory, or a copy of the eight
-`k_<fleet>/output` folders the manifest names, or the site cannot be rebuilt.
+`/workspace/rate_ladder_plan/ladder_run/cells` on the machine that ran them. Keep that directory, or a copy of the `k_<fleet>/output` folders the manifest names, or the site cannot be rebuilt.
 
 ## Differences from `rhs view`
 
@@ -33,11 +32,11 @@ summarised in `reports/insights_data/density_ladder_osrm_rates/`. Their raw outp
 - The one-hour playback request, which the UI makes only to fit the map, is published without its cars.
 - There is no run comparison, as with `rhs view` without `-compare`.
 - `dispatch_decisions.csv` is not published: the viewer does not read it (it derives decisions from the supply event log).
-- Maps are disabled.
+- Maps are enabled: the Worker adds the `GOOGLE_MAPS_BROWSER_KEY` secret to each level's `config.json`.
 
 ## Maps
 
-No Google Maps key is committed or exported. Without one, playback shows its counters and controls but no map. To enable maps later,
+No Google Maps key is committed or exported. Without one, playback shows its counters and controls but no map. To enable maps,
 create a **separate** browser key limited to the Maps JavaScript API and to the referrers `https://jonathanhester.com/*` and
 `https://www.jonathanhester.com/*`, set a quota, and store it as a Worker secret. Visitors can read any browser key, so do not reuse
 the local development key.
@@ -66,9 +65,11 @@ npx wrangler@4 deploy   # publishes to production
 `jonathanhester.com` zone. The routes are in `wrangler.toml`; no DNS change is needed while the zone already proxies the host names.
 Deploying replaces whatever the domain serves at `/ride-hailing-simulator*` today.
 
-## Adding a level (256 requests per minute)
+## Adding a level
 
-In `manifest.json`, set the 256 entry to `"published": true` and add `fleet_size` (its K*), `run_directory` (that run's `output`
+In `manifest.json`, set the level's entry to `"published": true` and add `fleet_size` (its K*), `run_directory` (that run's `output`
 folder, absolute or relative to `-runs-root`) and `sha256` of `trips.csv`, `supply_event_log.csv`, `supply_summary.csv`,
 `run_summary.csv` and `run_metadata.csv`. The run must have been kept with `trips.csv` and the event log. Export, run the parity
-check and deploy. Its playback files and supply list will be about twice the size of 128's; the export fails if one is too large.
+check and deploy. The export fails if one file is over the 25 MiB asset limit; for playback it first tries shorter files (300, 150
+or 60 seconds instead of the 900-second window), which `hosted.js` joins back into the windows the UI asks for. At 256 requests per
+minute the playback files are 300 seconds long, and the largest file is about 24.2 MB.
