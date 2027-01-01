@@ -166,13 +166,16 @@ func (p *Pricer) PriceAll(req PriceRequest, opts PriceOptions) (PriceResponse, e
 	var stopFlag atomic.Bool
 
 	var progressDone chan struct{}
+	var progressStopped chan struct{}
 	if opts.Progress != nil && numShifts > 0 {
 		interval := opts.ProgressInterval
 		if interval <= 0 {
 			interval = 5 * time.Second
 		}
 		progressDone = make(chan struct{})
+		progressStopped = make(chan struct{})
 		go func() {
+			defer close(progressStopped)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
@@ -224,6 +227,8 @@ func (p *Pricer) PriceAll(req PriceRequest, opts PriceOptions) (PriceResponse, e
 	wg.Wait()
 	if progressDone != nil {
 		close(progressDone)
+		// Wait for the progress goroutine to exit so it cannot write after return.
+		<-progressStopped
 	}
 	if firstErr != nil {
 		return PriceResponse{}, firstErr
