@@ -824,5 +824,137 @@ class OptimalSolverTest(unittest.TestCase):
         self.assertEqual(summary["solve_b_completed"], brute_b)
 
 
+    def test_bounded_solve_never_exceeds_brute_force_and_supports_all_stop_modes(self):
+        for seed in (111, 112, 113):
+            folder, common = self.make(seed, 8, 3)
+            brute_a, brute_b = self.brute(common)
+            for label, extra in (
+                ("max_rounds", ["--bounded-solve", "--max-rounds", "1", "--bounded-integer-time-limit", "10", "--quiet-solver"]),
+                ("wall_time", ["--bounded-solve", "--bounded-wall-time-limit", "0.0001", "--bounded-integer-time-limit", "10", "--quiet-solver"]),
+                ("gain_window", ["--bounded-solve", "--bounded-gain-window", "1", "--bounded-gain-threshold", "1000", "--bounded-integer-time-limit", "10", "--quiet-solver"]),
+            ):
+                res, output = self.solve(folder, common, *extra)
+                self.assertEqual(res.returncode, 0, f"seed {seed} {label}: {res.stdout + res.stderr}")
+                self.assertIn("bounded solve A stopped:", res.stdout)
+                self.assertIn("bounded solve B:", res.stdout)
+                self.assertIn("solver completed: status bounded", res.stdout)
+                with open(os.path.join(output, "solve_summary.json")) as f:
+                    summary = json.load(f)
+                self.assertEqual(summary["status"], "bounded")
+                self.assertTrue(summary["solve_a_replay_verified"])
+                self.assertTrue(summary["solve_b_replay_verified"])
+                self.assertLessEqual(summary["solve_a_completed"], brute_a)
+                self.assertGreaterEqual(summary["solve_a_upper_bound"], brute_a)
+                self.assertLessEqual(summary["solve_b_completed"], brute_b)
+                self.assertLessEqual(summary["solve_b_p90_wait_seconds"], 600)
+                self.assertTrue(os.path.exists(os.path.join(output, "bounded_summary.txt")))
+                self.assertTrue(os.path.exists(os.path.join(output, "solution_a.json")))
+                self.assertTrue(os.path.exists(os.path.join(output, "solution_b.json")))
+
+        # Immediate stop on resume from an existing checkpoint.
+        folder, common = self.make(114, 8, 3)
+        brute_a, brute_b = self.brute(common)
+        requests_path, supply_path, settings_path, travel = common[1], common[3], common[5], common[7]
+        output = os.path.join(folder, "results_immediate")
+        work = os.path.join(folder, "work_immediate")
+        base = [sys.executable, MASTER, "--binary", self.binary, "--requests", requests_path, "--supply", supply_path,
+                "--settings", settings_path, "--travel", travel, "--output", output, "--work", work, "--quiet-solver"]
+        r1 = subprocess.run(base + ["--skip-b", "--max-rounds", "1"], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        r2 = subprocess.run(base + ["--bounded-solve", "--bounded-stop-immediately",
+                                    "--bounded-integer-time-limit", "10", "--bounded-integer-max-columns", "20"],
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("stopped immediately (stop_immediately)", r2.stdout)
+        self.assertIn("bounded solve A stopped: reason stop_immediately", r2.stdout)
+        with open(os.path.join(output, "solve_summary.json")) as f:
+            s2 = json.load(f)
+        self.assertLessEqual(s2["solve_a_completed"], brute_a)
+        self.assertGreaterEqual(s2["solve_a_upper_bound"], brute_a)
+        self.assertLessEqual(s2["solve_b_completed"], brute_b)
+        self.assertFalse(s2["proven_optimal"])
+
+    def test_bounded_solve_with_generous_budget_matches_brute_force(self):
+        for seed in (121, 122, 123, 124):
+            folder, common = self.make(seed, 8, 3)
+            brute_a, brute_b = self.brute(common)
+            res, output = self.solve(
+                folder, common,
+                "--bounded-solve",
+                "--bounded-integer-time-limit", "30",
+                "--bounded-solve-b-pricing-rounds", "5",
+                "--quiet-solver",
+            )
+            self.assertEqual(res.returncode, 0, f"seed {seed}: {res.stdout + res.stderr}")
+            with open(os.path.join(output, "solve_summary.json")) as f:
+                summary = json.load(f)
+            self.assertEqual(summary["status"], "bounded")
+            self.assertEqual(summary["solve_a_completed"], brute_a, f"seed {seed}: solve A")
+            self.assertEqual(summary["solve_b_completed"], brute_b, f"seed {seed}: solve B")
+            self.assertTrue(summary["solve_b_replay_verified"])
+
+    def test_replay_verifier_catches_schedule_violations(self):
+        mod = load_master_module()
+        folder, common = self.make(131, 8, 3)
+        full_common = [*common, "-wait-cap", "750", "-p90-limit", "600"]
+        out_dir = os.path.join(folder, "verify_out")
+        os.makedirs(out_dir, exist_ok=True)
+        # 1. Duplicate request across two shifts.
+        dup_path = os.path.join(folder, "dup.json")
+        with open(dup_path, "w") as f:
+            json.dump({"chains": [{"shift_index": 0, "trips": [0]}, {"shift_index": 1, "trips": [0]}]}, f)
+        with self.assertRaises((subprocess.CalledProcessError, RuntimeError)):
+            mod.replay_verify_solution(self.binary, full_common, dup_path, out_dir, "dup", require_p90=False)
+
+        # 2. Duplicate shift (two chains assigned to shift 0).
+        dup_shift_path = os.path.join(folder, "dup_shift.json")
+        with open(dup_shift_path, "w") as f:
+            json.dump({"chains": [{"shift_index": 0, "trips": [0]}, {"shift_index": 0, "trips": [1]}]}, f)
+        with self.assertRaises((subprocess.CalledProcessError, RuntimeError)):
+            mod.replay_verify_solution(self.binary, full_common, dup_shift_path, out_dir, "dup_shift", require_p90=False)
+
+        # 3. p90 violation caught when require_p90=True (set p90-limit=0 so any positive wait violates it).
+        res, sol_out = self.solve(folder, common, "--bounded-solve", "--max-rounds", "1", "--quiet-solver")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        sol_a = os.path.join(sol_out, "solution_a.json")
+        strict_common = [*common, "-wait-cap", "750", "-p90-limit", "0"]
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.replay_verify_solution(self.binary, strict_common, sol_a, out_dir, "strict_p90", require_p90=True)
+        self.assertIn("p90 wait", str(ctx.exception))
+
+
+    def test_self_integer_solve_preserves_purged_incumbent_and_p90_ratio(self):
+        mod = load_master_module()
+        # 10 requests, 2 shifts. Column 0 has 10 short trips (incumbent, purged from master).
+        # Column 1 has 5 short trips; Column 2 has 5 trips with 2 long trips (violates 10*L <= C alone).
+        inc_col = mod.Column(0, list(range(10)), [False] * 10)
+        c1 = mod.Column(0, [0, 1, 2, 3, 4], [False] * 5)
+        c2 = mod.Column(1, [5, 6, 7, 8, 9], [True, True, False, False, False])
+        m = mod.Master(10, 2, [c1, c2])
+        # Incumbent column is NOT in m.columns (simulating earlier purge), yet must be preserved.
+        res_a = mod.self_integer_solve(m, mod.Node(), None, time_limit=10.0, incumbent_cols=[inc_col], max_columns=2)
+        self.assertIsNotNone(res_a)
+        self.assertEqual(int(round(res_a[0])), 10)
+        # p90_ratio=True with only [c1, c2]: taking both gives C=10, L=2 (10*2=20 > 10, infeasible);
+        # taking c1 alone gives C=5, L=0 (feasible).
+        res_b = mod.self_integer_solve(m, mod.Node(), None, time_limit=10.0, p90_ratio=True)
+        self.assertIsNotNone(res_b)
+        self.assertEqual(int(round(res_b[0])), 5)
+        self.assertTrue(mod.p90_solution_feasible(res_b[1], mod.Node()))
+
+
+    def test_compute_bar_verdict_covers_met_not_met_and_inconclusive(self):
+        mod = load_master_module()
+        # Met only when replay-verified solve B >= 7527 with p90 <= 600.
+        self.assertEqual(mod.compute_bar_verdict(7680, 7527, 600, 600, True, 7527), "met")
+        self.assertEqual(mod.compute_bar_verdict(7680, 7527, 601, 600, True, 7527), "inconclusive")
+        self.assertEqual(mod.compute_bar_verdict(7680, 7527, 500, 600, False, 7527), "inconclusive")
+        # Not met only when solve A proven upper bound < 7527.
+        self.assertEqual(mod.compute_bar_verdict(7526, 7400, 500, 600, True, 7527), "not met")
+        # Otherwise inconclusive.
+        self.assertEqual(mod.compute_bar_verdict(7680, 7526, 500, 600, True, 7527), "inconclusive")
+        self.assertEqual(mod.compute_bar_verdict(7527, 7500, 500, 600, True, 7527), "inconclusive")
+
+
 if __name__ == "__main__":
     unittest.main()

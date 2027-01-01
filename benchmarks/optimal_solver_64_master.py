@@ -104,7 +104,12 @@ class SolverOptions:
                  purge_age=2, purge_rc_threshold=0.05,
                  integer_bound_every=5, integer_bound_time_limit=15.0,
                  checkpoint=True, checkpoint_file=None, inputs=None,
-                 max_rounds=0, stop_gap=0, pricing_workers=0):
+                 max_rounds=0, stop_gap=0, pricing_workers=0,
+                 bounded_solve=False, bounded_wall_time_limit=0.0,
+                 bounded_gain_window=0, bounded_gain_threshold=0.0,
+                 bounded_stop_immediately=False, bounded_integer_time_limit=300.0,
+                 bounded_integer_max_columns=0, bounded_solve_b_pricing_rounds=0,
+                 bounded_target_completed=7527):
         self.method = method
         self.time_limit = time_limit
         self.display = display
@@ -122,6 +127,15 @@ class SolverOptions:
         self.max_rounds = max_rounds
         self.stop_gap = stop_gap
         self.pricing_workers = pricing_workers
+        self.bounded_solve = bounded_solve
+        self.bounded_wall_time_limit = bounded_wall_time_limit
+        self.bounded_gain_window = bounded_gain_window
+        self.bounded_gain_threshold = bounded_gain_threshold
+        self.bounded_stop_immediately = bounded_stop_immediately
+        self.bounded_integer_time_limit = bounded_integer_time_limit
+        self.bounded_integer_max_columns = bounded_integer_max_columns
+        self.bounded_solve_b_pricing_rounds = bounded_solve_b_pricing_rounds
+        self.bounded_target_completed = bounded_target_completed
         self.solves = 0
 
 
@@ -811,7 +825,7 @@ def sync_directory(path):
 
 
 def save_checkpoint(path, phase, long_limit, master, round_num, lp_value,
-                    proven_ub, best_lb, best_lb_columns, u_hat):
+                    proven_ub, best_lb, best_lb_columns, u_hat, lp_history=None):
     payload = {
         "version": 2,
         "inputs": SOLVER.inputs,
@@ -822,6 +836,7 @@ def save_checkpoint(path, phase, long_limit, master, round_num, lp_value,
         "initial_count": master.initial_count,
         "round": round_num,
         "lp_value": lp_value,
+        "lp_history": list(lp_history[-64:]) if lp_history else [float(lp_value)],
         "proven_ub": proven_ub,
         "best_lb": best_lb,
         "columns": [c.to_list() for c in master.columns],
@@ -879,12 +894,20 @@ def load_checkpoint(path, phase, long_limit, master):
             log(f"checkpoint center reset: path {path}, the stability center has more than "
                 f"{master.n // 2} requests with positive pricing weight, which indicates raw fallback duals")
             u_hat = None
+    raw_history = data.get("lp_history")
+    if isinstance(raw_history, list) and raw_history:
+        lp_history = [float(v) for v in raw_history]
+    elif data.get("lp_value") is not None:
+        lp_history = [float(data["lp_value"])]
+    else:
+        lp_history = []
     state = {
         "round": int(data.get("round", 0)),
         "proven_ub": float(data.get("proven_ub", float(master.n))),
         "best_lb": int(data.get("best_lb", -1)),
         "best_lb_columns": best_lb_cols,
         "u_hat": u_hat,
+        "lp_history": lp_history,
     }
     log(f"checkpoint loaded: path {path}, phase {phase}, round {state['round']}, columns {len(master.columns)}, "
         f"proven_lb {state['best_lb']}, proven_ub {state['proven_ub']:.6f}")
@@ -892,23 +915,61 @@ def load_checkpoint(path, phase, long_limit, master):
 
 
 def column_generation(master, pricer, node, long_limit, workdir, label,
-                      checkpoint_path=None):
+                      checkpoint_path=None, max_rounds_override=None,
+                      stop_immediately=False, wall_time_limit=0.0,
+                      gain_window=0, gain_threshold=0.0):
     is_root = not node.forced_in and not node.forced_out
     use_ckpt = bool(SOLVER.checkpoint and is_root and checkpoint_path)
+    eff_max_rounds = SOLVER.max_rounds if max_rounds_override is None else max_rounds_override
     rounds = 0
     proven_ub = float(master.n - len(node.forced_out))
     best_lb = -1
     best_lb_columns = []
     u_hat = None
+    lp_history = []
+    resumed = False
+    cg_start = time.monotonic()
 
     if use_ckpt:
         loaded = load_checkpoint(checkpoint_path, label, long_limit, master)
         if loaded is not None:
+            resumed = True
             rounds = loaded["round"]
             proven_ub = min(proven_ub, loaded["proven_ub"])
             best_lb = loaded["best_lb"]
             best_lb_columns = loaded["best_lb_columns"]
             u_hat = loaded["u_hat"]
+            lp_history = list(loaded.get("lp_history", []))
+
+    # Immediate stop on resume (or when max-rounds is already met on a resumed checkpoint).
+    immediate_reason = None
+    if is_root and stop_immediately:
+        immediate_reason = "stop_immediately"
+    elif is_root and resumed and eff_max_rounds > 0 and rounds >= eff_max_rounds:
+        immediate_reason = "max_rounds"
+    if immediate_reason is not None:
+        solved = master.solve(node, long_limit)
+        if solved is None:
+            return None
+        value, cols, x, duals, rc, artificial_used = solved
+        if artificial_used <= 1e-7:
+            ub_int = math.floor(proven_ub + 1e-6)
+            final_gap = max(0, ub_int - best_lb) if best_lb >= 0 else None
+            log(f"bound: {label} stopped immediately ({immediate_reason}) at round {rounds} "
+                f"lp_value {value:.6f} proven_lb {best_lb} proven_ub {proven_ub:.6f} proven_gap {final_gap}")
+            return {
+                "status": "stopped_with_proven_gap",
+                "stop_reason": immediate_reason,
+                "lp_converged": False,
+                "value": value,
+                "cols": cols,
+                "x": x,
+                "duals": duals,
+                "rounds": rounds,
+                "proven_ub": proven_ub,
+                "best_lb": best_lb,
+                "best_lb_columns": best_lb_columns,
+            }
 
     allowed_mask = np.ones(master.n, dtype=bool)
     for j in node.forced_out:
@@ -1035,6 +1096,7 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
                 f"(positive reduced cost {positive_rc}, max reduced cost {best_reduced:.6f})")
 
         rounds += 1
+        lp_history.append(float(value))
         ub_int = math.floor(proven_ub + 1e-6)
         proven_gap = (ub_int - best_lb) if best_lb >= 0 else None
         gap_str = str(max(0, proven_gap)) if proven_gap is not None else "unknown"
@@ -1045,7 +1107,7 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
 
         if use_ckpt:
             save_checkpoint(checkpoint_path, label, long_limit, master, rounds,
-                            value, proven_ub, best_lb, best_lb_columns, u_hat)
+                            value, proven_ub, best_lb, best_lb_columns, u_hat, lp_history=lp_history)
 
         if added == 0 and node_artificial:
             # Exact pricing on optimal duals of the master with artificial
@@ -1060,6 +1122,8 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
             proven_ub = min(proven_ub, value)
             return {
                 "status": "optimal",
+                "stop_reason": "lp_converged",
+                "lp_converged": True,
                 "value": value,
                 "cols": cols,
                 "x": x,
@@ -1072,10 +1136,25 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
 
         # An early stop is not allowed while artificial columns are in use,
         # because the node's feasibility is not decided yet.
-        hit_max_rounds = SOLVER.max_rounds > 0 and rounds >= SOLVER.max_rounds and not node_artificial
+        hit_max_rounds = eff_max_rounds > 0 and rounds >= eff_max_rounds and not node_artificial
         hit_stop_gap = (SOLVER.stop_gap > 0 and proven_gap is not None and proven_gap <= SOLVER.stop_gap
                         and not node_artificial)
-        if hit_max_rounds or hit_stop_gap:
+        hit_wall_time = (wall_time_limit > 0 and (time.monotonic() - cg_start) >= wall_time_limit
+                         and not node_artificial)
+        hit_gain = (gain_window > 0 and len(lp_history) > gain_window
+                    and (lp_history[-1] - lp_history[-1 - gain_window]) < gain_threshold
+                    and not node_artificial)
+        if hit_max_rounds or hit_stop_gap or hit_wall_time or hit_gain:
+            reasons = []
+            if hit_max_rounds:
+                reasons.append("max_rounds")
+            if hit_stop_gap:
+                reasons.append("stop_gap")
+            if hit_wall_time:
+                reasons.append("wall_time_limit")
+            if hit_gain:
+                reasons.append(f"lp_gain_below_threshold({lp_history[-1] - lp_history[-1 - gain_window]:.4f}<{gain_threshold:g})")
+            stop_reason = ",".join(reasons)
             if best_lb < 0:
                 integer = self_integer_solve(master, node, long_limit, time_limit=SOLVER.integer_bound_time_limit, x_lp=x, lp_cols=cols, incumbent_cols=best_lb_columns)
                 if integer is not None:
@@ -1085,11 +1164,13 @@ def column_generation(master, pricer, node, long_limit, workdir, label,
             final_gap = max(0, ub_int - best_lb) if best_lb >= 0 else None
             if use_ckpt:
                 save_checkpoint(checkpoint_path, label, long_limit, master, rounds,
-                                value, proven_ub, best_lb, best_lb_columns, u_hat)
-            log(f"bound: {label} stopped at round {rounds} lp_value {value:.6f} proven_lb {best_lb} "
+                                value, proven_ub, best_lb, best_lb_columns, u_hat, lp_history=lp_history)
+            log(f"bound: {label} stopped ({stop_reason}) at round {rounds} lp_value {value:.6f} proven_lb {best_lb} "
                 f"proven_ub {proven_ub:.6f} proven_gap {final_gap}")
             return {
                 "status": "stopped_with_proven_gap",
+                "stop_reason": stop_reason,
+                "lp_converged": False,
                 "value": value,
                 "cols": cols,
                 "x": x,
@@ -1137,40 +1218,220 @@ def greedy_round_lp(cols, x_lp, node, long_limit):
     return float(best_val), best_chosen
 
 
+def p90_solution_feasible(chosen, node):
+    """Check integer feasibility plus exact p90 long-trip ratio: 10 * long <= total."""
+    if not integer_solution_feasible(chosen, node, None):
+        return False
+    total = sum(len(c.trips) for c in chosen)
+    long_count = sum(sum(1 for flag in c.long if flag) for c in chosen)
+    return 10 * long_count <= total
+
+
+def trim_columns_to_p90(chosen, node):
+    """Drop columns with the worst long-trip excess until 10 * long <= total."""
+    kept = list(chosen)
+    total = sum(len(c.trips) for c in kept)
+    long_count = sum(sum(1 for flag in c.long if flag) for c in kept)
+    if 10 * long_count <= total and p90_solution_feasible(kept, node):
+        return float(total), kept
+    # Sort removable columns by highest excess (10 * long - trips), then fewest trips.
+    while kept and 10 * long_count > total:
+        worst_idx = None
+        worst_score = None
+        for idx, c in enumerate(kept):
+            if set(c.trips) & node.forced_in:
+                continue
+            lc = sum(1 for flag in c.long if flag)
+            if lc == 0:
+                continue
+            score = (10 * lc - len(c.trips), -len(c.trips))
+            if worst_score is None or score > worst_score:
+                worst_score = score
+                worst_idx = idx
+        if worst_idx is None:
+            return None
+        removed = kept.pop(worst_idx)
+        total -= len(removed.trips)
+        long_count -= sum(1 for flag in removed.long if flag)
+    if p90_solution_feasible(kept, node):
+        return float(total), kept
+    return None
+
+
+def seed_p90_solution(cols, x_lp, lp_cols, incumbent_cols, node):
+    """Build a verified p90-feasible integer warm start for solve B."""
+    best_val = -1.0
+    best_chosen = None
+    candidates = []
+    if incumbent_cols:
+        trimmed = trim_columns_to_p90(incumbent_cols, node)
+        if trimmed is not None:
+            candidates.append(trimmed)
+    if x_lp is not None:
+        ref_cols = lp_cols if lp_cols is not None else cols
+        rounded = greedy_round_lp(ref_cols, x_lp, node, None)
+        if rounded is not None:
+            trimmed = trim_columns_to_p90(rounded[1], node)
+            if trimmed is not None:
+                candidates.append(trimmed)
+    # Short-trip-first greedy packing over the available columns.
+    order = sorted(
+        range(len(cols)),
+        key=lambda k: (
+            0 if sum(1 for f in cols[k].long if f) == 0 else 1,
+            len(cols[k].trips) - 10 * sum(1 for f in cols[k].long if f),
+            len(cols[k].trips),
+        ),
+        reverse=True,
+    )
+    used_req = set()
+    used_shift = set()
+    total = 0
+    long_used = 0
+    chosen = []
+    for k in order:
+        c = cols[k]
+        if c.shift in used_shift or any(j in used_req for j in c.trips):
+            continue
+        lc = sum(1 for f in c.long if f)
+        if 10 * (long_used + lc) <= total + len(c.trips):
+            used_shift.add(c.shift)
+            used_req.update(c.trips)
+            total += len(c.trips)
+            long_used += lc
+            chosen.append(c)
+    if p90_solution_feasible(chosen, node):
+        candidates.append((float(total), chosen))
+    for val, ch in candidates:
+        if val > best_val:
+            best_val = val
+            best_chosen = ch
+    if best_chosen is None:
+        return None
+    return best_val, best_chosen
+
+
+def select_integer_columns(cols, x_lp=None, lp_cols=None, duals=None,
+                           incumbent_cols=None, max_columns=0, p90_ratio=False):
+    """Merge valid incumbent columns and optionally cap pool size for faster MILP lower bounds."""
+    by_key = {c.key(): c for c in cols}
+    merged = list(cols)
+    if incumbent_cols:
+        for c in incumbent_cols:
+            k = c.key()
+            if k not in by_key:
+                by_key[k] = c
+                merged.append(c)
+    if max_columns <= 0 or len(merged) <= max_columns:
+        return merged
+
+    selected = []
+    seen = set()
+
+    def add_col(c):
+        k = c.key()
+        if k not in seen:
+            seen.add(k)
+            selected.append(c)
+
+    # 1. Always keep incumbent columns so the warm start is preserved.
+    if incumbent_cols:
+        for c in incumbent_cols:
+            if c.key() in by_key:
+                add_col(by_key[c.key()])
+
+    # 2. Keep all positive-LP support columns.
+    if x_lp is not None:
+        ref_cols = lp_cols if lp_cols is not None else cols
+        if len(x_lp) == len(ref_cols):
+            pos_idx = sorted(
+                (i for i in range(len(ref_cols)) if x_lp[i] > 1e-6),
+                key=lambda i: float(x_lp[i]),
+                reverse=True,
+            )
+            for i in pos_idx:
+                if len(selected) >= max_columns:
+                    break
+                if ref_cols[i].key() in by_key:
+                    add_col(by_key[ref_cols[i].key()])
+
+    # 3. Fill remaining budget with best reduced cost (and low long-trip ratio for solve B).
+    if len(selected) < max_columns:
+        remaining = [c for c in merged if c.key() not in seen]
+        if duals is not None:
+            def score(c):
+                rc = chain_reduced_cost(c.shift, c.trips, c.long, duals)
+                if p90_ratio:
+                    lc = sum(1 for f in c.long if f)
+                    return (rc - 0.1 * max(0, 10 * lc - len(c.trips)), len(c.trips))
+                return (rc, len(c.trips))
+        else:
+            def score(c):
+                if p90_ratio:
+                    lc = sum(1 for f in c.long if f)
+                    return (len(c.trips) - 10 * lc, len(c.trips))
+                return (len(c.trips), 0)
+        remaining.sort(key=score, reverse=True)
+        for c in remaining[: max_columns - len(selected)]:
+            add_col(c)
+    return selected
+
+
 def self_integer_solve(master, node, long_limit, time_limit=None,
-                       x_lp=None, lp_cols=None, incumbent_cols=None):
-    cols = [c for c in master.columns if not (set(c.trips) & node.forced_out)]
+                       x_lp=None, lp_cols=None, incumbent_cols=None,
+                       duals=None, max_columns=0, p90_ratio=False):
+    base_cols = [c for c in master.columns if not (set(c.trips) & node.forced_out)]
+    valid_incumbent = None
+    if incumbent_cols:
+        filtered_inc = [c for c in incumbent_cols if not (set(c.trips) & node.forced_out)]
+        if len(filtered_inc) == len(incumbent_cols):
+            valid_incumbent = filtered_inc
+    cols = select_integer_columns(
+        base_cols, x_lp=x_lp, lp_cols=lp_cols, duals=duals,
+        incumbent_cols=valid_incumbent, max_columns=max_columns, p90_ratio=p90_ratio,
+    )
     if not cols:
         if node.forced_in:
             return None
         return 0.0, []
 
-    # Build a verified feasible warm start from the better of the incumbent
-    # and LP-guided greedy rounding.
+    def is_feasible(chosen):
+        if p90_ratio:
+            return p90_solution_feasible(chosen, node)
+        return integer_solution_feasible(chosen, node, long_limit)
+
+    # Build a verified feasible warm start from the incumbent and LP-guided rounding.
     seed_chosen = None
     seed_val = -1.0
-    if incumbent_cols and integer_solution_feasible(incumbent_cols, node, long_limit):
-        col_keys = {c.key() for c in cols}
-        if all(c.key() in col_keys for c in incumbent_cols):
-            seed_chosen = list(incumbent_cols)
-            seed_val = float(sum(len(c.trips) for c in seed_chosen))
-    if x_lp is not None:
-        ref_cols = lp_cols if lp_cols is not None else cols
-        rounded = greedy_round_lp(ref_cols, x_lp, node, long_limit)
-        if rounded is not None and rounded[0] > seed_val:
-            col_keys = {c.key() for c in cols}
-            if all(c.key() in col_keys for c in rounded[1]):
-                seed_val, seed_chosen = rounded
+    col_keys = {c.key() for c in cols}
+    if p90_ratio:
+        seeded = seed_p90_solution(cols, x_lp, lp_cols, valid_incumbent, node)
+        if seeded is not None and all(c.key() in col_keys for c in seeded[1]):
+            seed_val, seed_chosen = seeded
+    else:
+        if valid_incumbent and integer_solution_feasible(valid_incumbent, node, long_limit):
+            if all(c.key() in col_keys for c in valid_incumbent):
+                seed_chosen = list(valid_incumbent)
+                seed_val = float(sum(len(c.trips) for c in seed_chosen))
+        if x_lp is not None:
+            ref_cols = lp_cols if lp_cols is not None else cols
+            rounded = greedy_round_lp(ref_cols, x_lp, node, long_limit)
+            if rounded is not None and rounded[0] > seed_val:
+                if all(c.key() in col_keys for c in rounded[1]):
+                    seed_val, seed_chosen = rounded
 
     h = highspy.Highs()
     h.setOptionValue("output_flag", False)
     h.setOptionValue("threads", max(1, SOLVER.pricing_workers) if SOLVER.pricing_workers > 0 else 0)
     if time_limit is not None and time_limit > 0:
         h.setOptionValue("time_limit", float(time_limit))
-    n_rows = master.n + master.m + (1 if long_limit is not None else 0)
+    has_long_row = (long_limit is not None) or p90_ratio
+    n_rows = master.n + master.m + (1 if has_long_row else 0)
     lower = np.full(n_rows, -highspy.kHighsInf, dtype=np.float64)
     upper = np.ones(n_rows, dtype=np.float64)
-    if long_limit is not None:
+    if p90_ratio:
+        upper[master.n + master.m] = 0.0
+    elif long_limit is not None:
         upper[master.n + master.m] = float(long_limit)
     for j in node.forced_in:
         lower[j] = 1.0
@@ -1181,11 +1442,17 @@ def self_integer_solve(master, node, long_limit, time_limit=None,
     values = []
     costs = np.empty(len(cols), dtype=np.float64)
     for k, c in enumerate(cols):
-        costs[k] = -float(len(c.trips))
+        trips_len = len(c.trips)
+        costs[k] = -float(trips_len)
         for j in c.trips:
             indices.append(j); values.append(1.0)
         indices.append(master.n + c.shift); values.append(1.0)
-        if long_limit is not None:
+        if p90_ratio:
+            count = sum(1 for flag in c.long if flag)
+            coeff = float(10 * count - trips_len)
+            if coeff != 0.0:
+                indices.append(master.n + master.m); values.append(coeff)
+        elif long_limit is not None:
             count = sum(1 for flag in c.long if flag)
             if count:
                 indices.append(master.n + master.m); values.append(float(count))
@@ -1214,7 +1481,7 @@ def self_integer_solve(master, node, long_limit, time_limit=None,
             return seed_val, seed_chosen
         return None
     chosen = [cols[k] for k in range(len(cols)) if sol.col_value[k] > 0.5]
-    if status == highspy.HighsModelStatus.kTimeLimit and not integer_solution_feasible(chosen, node, long_limit):
+    if not is_feasible(chosen):
         if seed_chosen is not None:
             return seed_val, seed_chosen
         return None
@@ -1354,6 +1621,292 @@ def long_limit(c):
     return c - math.ceil(0.9 * c - 1e-9)
 
 
+
+def replay_verify_solution(binary, common, solution_path, output_dir, name, require_p90=False):
+    """Independently evaluate and replay-verify a solution against travel times and shift rules."""
+    eval_cmd = [
+        binary, "evaluate", *common,
+        "-solution", solution_path,
+        "-output", output_dir,
+        "-name", name,
+    ]
+    eval_proc = subprocess.run(eval_cmd, check=True, capture_output=True, text=True)
+    metrics_path = os.path.join(output_dir, f"{name}_metrics.json")
+    assignments_path = os.path.join(output_dir, f"{name}_assignments.csv")
+    with open(metrics_path) as f:
+        metrics = json.load(f)
+    check_cmd = [
+        binary, "check", *common,
+        "-solution", solution_path,
+        "-assignments", assignments_path,
+        "-metrics", metrics_path,
+    ]
+    if require_p90:
+        check_cmd.append("-require-p90")
+    check_proc = subprocess.run(check_cmd, capture_output=True, text=True)
+    if check_proc.returncode != 0:
+        detail = (check_proc.stderr or check_proc.stdout or "").strip()
+        raise RuntimeError(f"replay verification failed for {name}: {detail}")
+    return metrics
+
+
+def compute_bar_verdict(solve_a_upper_bound, solve_b_completed, solve_b_p90_wait,
+                        p90_limit, solve_b_replay_verified, target_completed=7527):
+    """Return 'met', 'not met', or 'inconclusive' against the completion + p90 bar."""
+    if (solve_b_replay_verified and solve_b_completed is not None
+            and solve_b_p90_wait is not None
+            and solve_b_completed >= target_completed
+            and solve_b_p90_wait <= p90_limit):
+        return "met"
+    if solve_a_upper_bound is not None and solve_a_upper_bound < target_completed:
+        return "not met"
+    return "inconclusive"
+
+
+def write_bounded_summary_text(path, summary):
+    """Write a human-readable bounded solve summary labeling every number and the bar verdict."""
+    n = summary["requests"]
+    lines = [
+        "Bounded Optimal Solver Summary",
+        "==============================",
+        f"Status: {summary['status']}",
+        f"Bar verdict (target >= {summary['bar_target_completed']}/{n} [{summary['bar_target_rate']:.6f}, {summary['bar_target_percent']:.2f}%] with p90 <= {summary['bar_p90_limit_seconds']} s): {summary['bar_verdict']}",
+        f"Proven optimal: {summary['proven_optimal']}",
+        f"Total requests: {n}",
+        "",
+        "Solve A (maximum completed trips, no p90 wait constraint):",
+        f"  Stop reason: {summary['solve_a_stop_reason']} (round {summary['solve_a_rounds']}, LP converged: {summary['solve_a_lp_converged']})",
+        f"  LP relaxation value (non-integral): {summary['solve_a_lp_value']:.6f} / {n} (rate {summary['solve_a_lp_rate']:.6f})",
+        f"  Incumbent / proven lower bound (replay-verified schedule): {summary['solve_a_lower_bound']} / {n} (rate {summary['solve_a_lower_bound_rate']:.6f}, {summary['solve_a_completion_percent']:.2f}%)",
+        f"  Proven upper bound: {summary['solve_a_upper_bound']} / {n} (rate {summary['solve_a_upper_bound_rate']:.6f}, {summary['solve_a_upper_bound_percent']:.2f}%)",
+        f"  Proven gap: {summary['solve_a_proven_gap']} / {n} (rate {summary['solve_a_proven_gap_rate']:.6f}, {summary['solve_a_proven_gap_percent']:.2f}%)",
+        f"  Replay-verified p90 wait (incumbent): {summary['solve_a_p90_wait_seconds']} s",
+    ]
+    if "solve_b_completed" in summary:
+        lines.extend([
+            "",
+            "Solve B (maximum completed trips with p90 wait <= limit):",
+            f"  Incumbent / proven lower bound (replay-verified schedule): {summary['solve_b_lower_bound']} / {n} (rate {summary['solve_b_lower_bound_rate']:.6f}, {summary['solve_b_completion_percent']:.2f}%)",
+            f"  Proven upper bound (from Solve A): {summary['solve_b_upper_bound']} / {n} (rate {summary['solve_b_upper_bound_rate']:.6f}, {summary['solve_b_upper_bound_percent']:.2f}%)",
+            f"  Proven gap: {summary['solve_b_proven_gap']} / {n} (rate {summary['solve_b_proven_gap_rate']:.6f}, {summary['solve_b_proven_gap_percent']:.2f}%)",
+            f"  Replay-verified p90 wait (incumbent): {summary['solve_b_p90_wait_seconds']} s (long trips: {summary['solve_b_long_trips']})",
+            f"  Replay verified: {summary['solve_b_replay_verified']}",
+        ])
+    lines.extend([
+        "",
+        "What IS proven:",
+        *[f"  - {item}" for item in summary["what_is_proven"]],
+        "",
+        "What is NOT proven:",
+        *[f"  - {item}" for item in summary["what_is_not_proven"]],
+        "",
+    ])
+    with open(path, "w") as f:
+        f.write("\n".join(lines))
+
+
+def run_bounded_solve(master, pricer, args, common, checkpoint_file_b):
+    """Run bounded solve A (stopping on budget/gain/rounds) and bounded replay-verified solve B."""
+    t_total = time.monotonic()
+    root_node = Node()
+    res_a = column_generation(
+        master, pricer, root_node, None, args.work, "solve A",
+        checkpoint_path=SOLVER.checkpoint_file,
+        max_rounds_override=SOLVER.max_rounds,
+        stop_immediately=SOLVER.bounded_stop_immediately,
+        wall_time_limit=SOLVER.bounded_wall_time_limit,
+        gain_window=SOLVER.bounded_gain_window,
+        gain_threshold=SOLVER.bounded_gain_threshold,
+    )
+    if res_a is None:
+        raise RuntimeError("bounded solve A: root node infeasible")
+
+    stop_reason = res_a.get("stop_reason", "lp_converged" if res_a["status"] == "optimal" else "stopped")
+    lp_converged = bool(res_a.get("lp_converged", res_a["status"] == "optimal"))
+    lp_value_a = float(res_a["value"])
+    rounds_a = int(res_a.get("rounds", 0))
+    log(f"bounded solve A stopped: reason {stop_reason}, round {rounds_a}, "
+        f"lp_value {lp_value_a:.6f}, lp_converged {lp_converged}, columns {len(master.columns)}")
+
+    # Run a dedicated restricted-master integer solve for Solve A lower bound.
+    best_lb_a = int(res_a["best_lb"]) if res_a["best_lb"] >= 0 else 0
+    best_cols_a = list(res_a["best_lb_columns"]) if res_a["best_lb_columns"] else []
+    t_milp_a = time.monotonic()
+    integer_a = self_integer_solve(
+        master, root_node, None,
+        time_limit=SOLVER.bounded_integer_time_limit,
+        x_lp=res_a["x"], lp_cols=res_a["cols"],
+        incumbent_cols=best_cols_a,
+        duals=res_a["duals"],
+        max_columns=SOLVER.bounded_integer_max_columns,
+        p90_ratio=False,
+    )
+    milp_a_elapsed = time.monotonic() - t_milp_a
+    if integer_a is not None and int(round(integer_a[0])) >= best_lb_a:
+        best_lb_a = int(round(integer_a[0]))
+        best_cols_a = integer_a[1]
+
+    proven_ub_a = min(master.n, math.floor(float(res_a["proven_ub"]) + 1e-6))
+    proven_gap_a = max(0, proven_ub_a - best_lb_a)
+    sol_a_path = os.path.join(args.output, "solution_a.json")
+    write_solution(sol_a_path, best_cols_a)
+    metrics_a = replay_verify_solution(
+        args.binary, common, sol_a_path, args.output, "solution_a", require_p90=False
+    )
+    pct_a = 100.0 * best_lb_a / master.n if master.n > 0 else 0.0
+    ub_pct_a = 100.0 * proven_ub_a / master.n if master.n > 0 else 0.0
+    log(f"bounded solve A lower bound: {best_lb_a}/{master.n} ({pct_a:.2f}%), "
+        f"proven_ub {proven_ub_a}, proven_gap {proven_gap_a}, "
+        f"p90_wait {metrics_a['p90_wait_seconds']} s, integer_elapsed {milp_a_elapsed:.3f} s")
+
+    proven_optimal = (proven_gap_a == 0 and lp_converged)
+    what_is_proven = [
+        f"Solve A feasible schedule serving {best_lb_a}/{master.n} requests ({pct_a:.2f}%) is a proven lower bound (independently replay-verified).",
+        f"Solve A proven upper bound is {proven_ub_a}/{master.n} ({ub_pct_a:.2f}%, {'from converged LP' if lp_converged else 'trivial/Lagrangian bound; LP did not converge'}).",
+        f"Solve A proven optimality gap is at most {proven_gap_a} trips.",
+    ]
+    what_is_not_proven = []
+    if not proven_optimal:
+        what_is_not_proven.append("Solve A is NOT proven integer-optimal (branch-and-price was not completed).")
+
+    rate_a = best_lb_a / master.n if master.n > 0 else 0.0
+    ub_rate_a = proven_ub_a / master.n if master.n > 0 else 0.0
+    gap_rate_a = proven_gap_a / master.n if master.n > 0 else 0.0
+    lp_rate_a = lp_value_a / master.n if master.n > 0 else 0.0
+    target_completed = SOLVER.bounded_target_completed
+    target_rate = target_completed / master.n if master.n > 0 else 0.0
+    p90_limit_int = int(round(float(args.p90_limit)))
+    summary = {
+        "status": "bounded",
+        "bounded_solve": True,
+        "proven_optimal": proven_optimal,
+        "requests": master.n,
+        "bar_target_completed": target_completed,
+        "bar_target_rate": round(target_rate, 6),
+        "bar_target_percent": round(100.0 * target_rate, 4),
+        "bar_p90_limit_seconds": p90_limit_int,
+        "bar_verdict": compute_bar_verdict(proven_ub_a, None, None, p90_limit_int, False, target_completed),
+        "solve_a_status": "bounded",
+        "solve_a_stop_reason": stop_reason,
+        "solve_a_rounds": rounds_a,
+        "solve_a_lp_value": lp_value_a,
+        "solve_a_lp_rate": round(lp_rate_a, 6),
+        "solve_a_lp_converged": lp_converged,
+        "solve_a_completed": best_lb_a,
+        "solve_a_completion_percent": round(pct_a, 4),
+        "solve_a_lower_bound": best_lb_a,
+        "solve_a_lower_bound_rate": round(rate_a, 6),
+        "solve_a_upper_bound": proven_ub_a,
+        "solve_a_upper_bound_rate": round(ub_rate_a, 6),
+        "solve_a_upper_bound_percent": round(ub_pct_a, 4),
+        "solve_a_proven_gap": proven_gap_a,
+        "solve_a_proven_gap_rate": round(gap_rate_a, 6),
+        "solve_a_proven_gap_percent": round(100.0 * gap_rate_a, 4),
+        "solve_a_p90_wait_seconds": int(metrics_a["p90_wait_seconds"]),
+        "solve_a_replay_verified": True,
+        "solve_a_integer_elapsed_seconds": round(milp_a_elapsed, 3),
+    }
+
+    if not args.skip_b:
+        x_lp_b = res_a["x"]
+        cols_lp_b = res_a["cols"]
+        duals_b = res_a["duals"]
+        if SOLVER.bounded_solve_b_pricing_rounds > 0 and best_lb_a > 0:
+            target_limit = long_limit(best_lb_a)
+            log(f"bounded solve B: running up to {SOLVER.bounded_solve_b_pricing_rounds} "
+                f"long-trip-aware pricing rounds (long limit {target_limit})")
+            res_b_cg = column_generation(
+                master, pricer, root_node, target_limit, args.work,
+                f"bounded solve B pricing (long limit {target_limit})",
+                checkpoint_path=checkpoint_file_b,
+                max_rounds_override=SOLVER.bounded_solve_b_pricing_rounds,
+            )
+            if res_b_cg is not None:
+                x_lp_b = res_b_cg["x"]
+                cols_lp_b = res_b_cg["cols"]
+                duals_b = res_b_cg["duals"]
+
+        t_milp_b = time.monotonic()
+        integer_b = self_integer_solve(
+            master, root_node, None,
+            time_limit=SOLVER.bounded_integer_time_limit,
+            x_lp=x_lp_b, lp_cols=cols_lp_b,
+            incumbent_cols=best_cols_a,
+            duals=duals_b,
+            max_columns=SOLVER.bounded_integer_max_columns,
+            p90_ratio=True,
+        )
+        milp_b_elapsed = time.monotonic() - t_milp_b
+        cols_b = integer_b[1] if integer_b is not None else []
+        best_b = int(round(integer_b[0])) if integer_b is not None else 0
+
+        sol_b_path = os.path.join(args.output, "solution_b.json")
+        write_solution(sol_b_path, cols_b)
+        metrics_b = replay_verify_solution(
+            args.binary, common, sol_b_path, args.output, "solution_b", require_p90=True
+        )
+        pct_b = 100.0 * best_b / master.n if master.n > 0 else 0.0
+        gap_b = max(0, proven_ub_a - best_b)
+        if gap_b > 0 or not lp_converged:
+            summary["proven_optimal"] = False
+        log(f"bounded solve B: completed {best_b}/{master.n} ({pct_b:.2f}%), "
+            f"p90_wait {metrics_b['p90_wait_seconds']} s, "
+            f"long_trips {metrics_b['trips_with_wait_above_long_limit']}, "
+            f"replay_verified true, elapsed {milp_b_elapsed:.3f} s")
+
+        rate_b = best_b / master.n if master.n > 0 else 0.0
+        gap_rate_b = gap_b / master.n if master.n > 0 else 0.0
+        p90_b = int(metrics_b["p90_wait_seconds"])
+        verdict = compute_bar_verdict(proven_ub_a, best_b, p90_b, p90_limit_int, True, target_completed)
+        summary.update({
+            "bar_verdict": verdict,
+            "solve_b_status": "bounded",
+            "solve_b_completed": best_b,
+            "solve_b_completion_percent": round(pct_b, 4),
+            "solve_b_lower_bound": best_b,
+            "solve_b_lower_bound_rate": round(rate_b, 6),
+            "solve_b_upper_bound": proven_ub_a,
+            "solve_b_upper_bound_rate": round(ub_rate_a, 6),
+            "solve_b_upper_bound_percent": round(ub_pct_a, 4),
+            "solve_b_proven_gap": gap_b,
+            "solve_b_proven_gap_rate": round(gap_rate_b, 6),
+            "solve_b_proven_gap_percent": round(100.0 * gap_rate_b, 4),
+            "solve_b_p90_wait_seconds": p90_b,
+            "solve_b_long_trips": int(metrics_b["trips_with_wait_above_long_limit"]),
+            "solve_b_replay_verified": True,
+            "solve_b_integer_elapsed_seconds": round(milp_b_elapsed, 3),
+        })
+        what_is_proven.append(
+            f"Solve B feasible schedule serving {best_b}/{master.n} requests ({pct_b:.2f}%) "
+            f"with replay-verified p90 wait {metrics_b['p90_wait_seconds']} s (<= {args.p90_limit} s) is a proven lower bound."
+        )
+        what_is_proven.append(
+            f"Solve B proven upper bound is at most {proven_ub_a} (gap <= {gap_b} trips)."
+        )
+        if not summary["proven_optimal"]:
+            what_is_not_proven.append(
+                "Solve B is NOT proven integer-optimal (solved over the restricted column pool without exact branch-and-price)."
+            )
+
+    summary["total_elapsed_seconds"] = round(time.monotonic() - t_total, 3)
+    summary["what_is_proven"] = what_is_proven
+    summary["what_is_not_proven"] = what_is_not_proven
+
+    with open(os.path.join(args.output, "solve_summary.json"), "w") as f:
+        json.dump(summary, f, indent=1)
+    write_bounded_summary_text(os.path.join(args.output, "bounded_summary.txt"), summary)
+    if "solve_b_completed" in summary:
+        log(f"solver completed: status bounded, bar_verdict {summary['bar_verdict']}, "
+            f"solve_a {best_lb_a}/{master.n} ({pct_a:.2f}%), "
+            f"solve_a_ub {proven_ub_a}, proven_gap {proven_gap_a}, "
+            f"solve_b {summary['solve_b_completed']}/{master.n} ({summary['solve_b_completion_percent']:.2f}%), "
+            f"solve_b_p90 {summary['solve_b_p90_wait_seconds']} s")
+    else:
+        log(f"solver completed: status bounded, solve_a {best_lb_a}/{master.n} ({pct_a:.2f}%), "
+            f"solve_a_ub {proven_ub_a}, proven_gap {proven_gap_a}")
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
@@ -1396,6 +1949,24 @@ def main():
                         help="stop column generation after at most N rounds with a proven gap instead of claiming optimality (0 = unlimited)")
     parser.add_argument("--stop-gap", type=int, default=0,
                         help="stop column generation once proven integer gap <= G trips (0 = exact only)")
+    parser.add_argument("--bounded-solve", action="store_true", default=False,
+                        help="enable bounded solve mode: stop solve A on budget/gain/rounds, tighten solve A lower bound, solve B over the pool with independent replay verification")
+    parser.add_argument("--bounded-wall-time-limit", type=float, default=0.0,
+                        help="wall-clock seconds allowed for solve A column generation in bounded mode (0 = unlimited)")
+    parser.add_argument("--bounded-gain-window", type=int, default=0,
+                        help="number of recent rounds K over which to measure linear program gain in bounded mode (0 = disabled)")
+    parser.add_argument("--bounded-gain-threshold", type=float, default=0.0,
+                        help="stop solve A in bounded mode when linear program gain over the last K rounds is below this value")
+    parser.add_argument("--bounded-stop-immediately", action="store_true", default=False,
+                        help="when resuming from a checkpoint in bounded mode, stop solve A column generation immediately")
+    parser.add_argument("--bounded-integer-time-limit", type=float, default=300.0,
+                        help="seconds allowed for each restricted master integer solve in bounded mode (default 300)")
+    parser.add_argument("--bounded-integer-max-columns", type=int, default=0,
+                        help="optional column cap for bounded restricted master integer solves (0 = full pool)")
+    parser.add_argument("--bounded-solve-b-pricing-rounds", type=int, default=0,
+                        help="optional bounded long-trip-aware pricing rounds before solve B integer solve (0 = pool only)")
+    parser.add_argument("--bounded-target-completed", type=int, default=7527,
+                        help="completed-trip bar for the bounded verdict (default 7527, i.e. 98%% of 7680 requests)")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--solver-disp", dest="solver_disp", action="store_true", default=True,
                          help="show the HiGHS log of every master linear program (default)")
@@ -1416,6 +1987,10 @@ def main():
         parser.error("--integer-bound-every and --integer-bound-time-limit must be non-negative")
     if args.max_rounds < 0 or args.stop_gap < 0:
         parser.error("--max-rounds and --stop-gap must be non-negative")
+    if args.bounded_wall_time_limit < 0 or args.bounded_gain_window < 0 or args.bounded_gain_threshold < 0:
+        parser.error("bounded wall-time, gain-window, and gain-threshold must be non-negative")
+    if args.bounded_integer_time_limit < 0 or args.bounded_integer_max_columns < 0 or args.bounded_solve_b_pricing_rounds < 0 or args.bounded_target_completed < 0:
+        parser.error("bounded integer limits and solve-b pricing rounds must be non-negative")
 
     SOLVER.method = args.lp_method
     SOLVER.time_limit = args.lp_time_limit
@@ -1435,6 +2010,15 @@ def main():
     SOLVER.max_rounds = args.max_rounds
     SOLVER.stop_gap = args.stop_gap
     SOLVER.pricing_workers = args.pricing_workers
+    SOLVER.bounded_solve = args.bounded_solve
+    SOLVER.bounded_wall_time_limit = args.bounded_wall_time_limit
+    SOLVER.bounded_gain_window = args.bounded_gain_window
+    SOLVER.bounded_gain_threshold = args.bounded_gain_threshold
+    SOLVER.bounded_stop_immediately = args.bounded_stop_immediately
+    SOLVER.bounded_integer_time_limit = args.bounded_integer_time_limit
+    SOLVER.bounded_integer_max_columns = args.bounded_integer_max_columns
+    SOLVER.bounded_solve_b_pricing_rounds = args.bounded_solve_b_pricing_rounds
+    SOLVER.bounded_target_completed = args.bounded_target_completed
 
     os.makedirs(args.work, exist_ok=True)
     os.makedirs(args.output, exist_ok=True)
@@ -1462,6 +2046,10 @@ def main():
         f"stabilization alpha {SOLVER.stabilization_alpha:g}; purge threshold {SOLVER.purge_threshold}; "
         f"checkpoint {'on' if SOLVER.checkpoint else 'off'}")
     log(f"initial columns: {len(columns)}; requests {n}; shifts {m}")
+
+    if SOLVER.bounded_solve:
+        run_bounded_solve(master, pricer, args, common, checkpoint_file_b)
+        return
 
     res_a = branch_and_price(master, pricer, None, args.work, "solve A",
                              checkpoint_path=SOLVER.checkpoint_file)
