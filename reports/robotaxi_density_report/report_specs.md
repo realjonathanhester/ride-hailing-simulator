@@ -34,6 +34,7 @@ We assume the building blocks of a matcher are:
 3. **Fixed supply:** at every level, fleets at about 0.25, 0.28 and 0.32 online car-hours per request, to compare waits at equal supply.
 4. **Fleet around K\*:** half and twice K\* at every level.
 5. **Matching studies,** at each level's K\*: batching windows of 0 to 60 s; reassignment modes re-decide all, new car only and off; driver assignment queueing off against on.
+6. **Perfect-foresight bound,** at 64 requests/min, replicate 0, with the 1,532-shift fleet: an offline solver schedules the same shifts and requests as the current matcher, with the same OSRM travel times, knowing every request in advance. Its schedule is replayed against those travel times. It is a feasible schedule, so it is a proven lower bound on what the best schedule can complete, not a proven optimum, and it is a reference for what better matching could achieve with the same cars, not a deployable matcher. Compare completion rate, median and p90 wait, utilization, trips per online car-hour and empty-driving share with the current matcher on the same shifts, over the full run, counting online time the same way on both sides: a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free.
 
 ## Tesla and Uber demand estimates
 

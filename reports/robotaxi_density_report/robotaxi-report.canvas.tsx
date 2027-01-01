@@ -439,6 +439,24 @@ export default function App() {
             "Reassignment, which the real-road reruns section covers, is a related but separate feature: weakening it mostly moves the p90 wait, and it moves utilization very little.",
           ]}
         />
+        <Section heading="Perfect-foresight schedule at 64 requests/min">
+          <Text>An offline solver scheduled the same 1,532 shifts and 7,680 requests as the current dispatch matcher on the 64 requests/min replicate 0 run, with the same OSRM travel times, knowing every request in advance (perfect foresight). The schedule was replayed against those travel times and the shift rules. It is a feasible schedule, so the trips it completes are a proven lower bound on what the best schedule can complete. It is not a proven optimum: the proven upper bound is all 7,680 requests, so the best schedule could complete up to 109 more requests (1.42%). It is a reference for what better matching could achieve with these same cars, not a deployable matcher. The solver caps every wait at 750 s, and its p90 limit was 600 s.</Text>
+          <Table
+            columns={["Measure", "Perfect-foresight schedule", "Current matcher"]}
+            rows={[
+              ["Completion rate", "98.58%", "98.22%"],
+              ["Median wait", "97 s", "409 s"],
+              ["p90 wait", "463 s", "1,014 s"],
+              ["Meets service bar", "yes", "no"],
+              ["Utilization", "61.7%", "58.9%"],
+              ["Trips per online car-hour", "4.21", "3.96"],
+              ["Empty-driving share of distance", "26.5%", "24.0%"],
+            ]}
+          />
+          <Text>Completion counts: perfect-foresight schedule 7,571 of 7,680 requests; current matcher 7,543 of 7,680. The 1,532 shifts are fewer than this level's K* of 1,703 shifts, which is why the current matcher misses the p90 bar here. These figures cover the full run, not the steady-state window used for the ladder.</Text>
+          <Text>With the same cars, the perfect-foresight schedule completes 98.58% of requests against 98.22% for the current matcher, and riders wait much less: the median wait is 97 s against 409 s, and the p90 is 463 s against 1,014 s. Utilization is 61.7% against 58.9%, and trips per online car-hour are 4.21 against 3.96. The empty-driving share of distance is higher, 26.5% against 24.0%.</Text>
+          <Text>Online hours: both sides count each shift from its start until it goes offline, and a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free. On that basis the perfect-foresight schedule has 1,797 online car-hours and the matcher 1,905. The gap comes from the schedules. The matcher leaves cars busy past their scheduled end for longer in total: 284 car-hours past scheduled ends, against 171 for the perfect-foresight schedule. In the other direction, the matcher run stops once every request is resolved, which takes 44 cars offline before their scheduled end, about 5 car-hours. Utilization and trips per online car-hour use these realized online hours for both sides, over the full run.</Text>
+        </Section>
       </Section>
     </Page>
   );
