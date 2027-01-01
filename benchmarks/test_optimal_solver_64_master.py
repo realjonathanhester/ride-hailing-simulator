@@ -479,6 +479,58 @@ class DualSelectionTest(unittest.TestCase):
             mod.SOLVER.display = old_disp
 
 
+    def test_pause_retry_resumes_when_wall_clock_limit_fires_past_half_budget(self):
+        mod = self.mod
+        master = mod.Master(2, 1, [mod.Column(0, [0], [False])])
+        # Simulate LP 35: 600 s budget, HiGHS reports kTimeLimit after 337.8 s monotonic
+        # (which is > 0.5 * 600 and missed the old retry), then succeeds on resume.
+        fake_clock = [0.0, 337.8, 337.8, 342.0]
+        clock_idx = {"i": 0}
+        real_monotonic = mod.time.monotonic
+        runs = {"n": 0}
+
+        class FakeHighs:
+            def __init__(self):
+                self.limits = []
+                self.options = {}
+
+            def setOptionValue(self, k, v):
+                self.options[k] = v
+                if k == "time_limit":
+                    self.limits.append(v)
+
+            def run(self):
+                runs["n"] += 1
+
+            def getModelStatus(self):
+                if runs["n"] == 1:
+                    return mod.highspy.HighsModelStatus.kTimeLimit
+                return mod.highspy.HighsModelStatus.kOptimal
+
+        def fake_monotonic():
+            i = min(clock_idx["i"], len(fake_clock) - 1)
+            clock_idx["i"] += 1
+            return fake_clock[i]
+
+        old_lim = mod.SOLVER.time_limit
+        old_disp = mod.SOLVER.display
+        mod.time.monotonic = fake_monotonic
+        try:
+            mod.SOLVER.time_limit = 600.0
+            mod.SOLVER.display = False
+            fh = FakeHighs()
+            status, elapsed = master._run_highs_lp(fh, 35, "test", False, 10)
+            self.assertEqual(status, mod.highspy.HighsModelStatus.kOptimal)
+            self.assertEqual(runs["n"], 2)
+            self.assertAlmostEqual(fh.limits[0], 600.0, places=3)
+            self.assertAlmostEqual(fh.limits[1], 262.2, places=3)
+            self.assertAlmostEqual(elapsed, 342.0, places=3)
+        finally:
+            mod.time.monotonic = real_monotonic
+            mod.SOLVER.time_limit = old_lim
+            mod.SOLVER.display = old_disp
+
+
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
 class OptimalSolverTest(unittest.TestCase):
     @classmethod

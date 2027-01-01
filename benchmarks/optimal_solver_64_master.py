@@ -454,25 +454,38 @@ class Master:
                 h.setOptionValue("solver", "ipm")
             else:
                 h.setOptionValue("solver", "choose")
-        h.setOptionValue("time_limit", float(SOLVER.time_limit))
-        started = time.monotonic()
-        h.run()
-        elapsed = time.monotonic() - started
-        status = h.getModelStatus()
-        # If warm primal simplex on a large degenerate LP hits a time limit,
-        # fall back to parallel IPM on the same model before giving up.
-        if (status == highspy.HighsModelStatus.kTimeLimit
-                and SOLVER.method == "highs" and warm_start and n_vars >= 5000
-                and elapsed < 0.9 * SOLVER.time_limit):
-            rem = max(1.0, float(SOLVER.time_limit) - elapsed)
-            log(f"master linear program {solve_number} warm primal simplex hit limit; switching to ipm ({rem:.1f} s remaining)")
-            h.setOptionValue("solver", "ipm")
-            h.setOptionValue("time_limit", rem)
-            t2 = time.monotonic()
+        # Enforce the time limit on the monotonic clock so a host/VM pause that
+        # advances HiGHS wall-clock time without using CPU does not kill the run.
+        monotonic_elapsed = 0.0
+        max_pause_retries = 5
+        pause_retries = 0
+        switched_to_ipm = False
+        while True:
+            remaining = max(1e-9, float(SOLVER.time_limit) - monotonic_elapsed)
+            h.setOptionValue("time_limit", remaining)
+            step_started = time.monotonic()
             h.run()
-            elapsed += time.monotonic() - t2
+            monotonic_elapsed += time.monotonic() - step_started
             status = h.getModelStatus()
-        return status, elapsed
+            if status != highspy.HighsModelStatus.kTimeLimit:
+                return status, monotonic_elapsed
+            if SOLVER.time_limit < 1.0 or monotonic_elapsed >= 0.95 * SOLVER.time_limit:
+                return status, monotonic_elapsed
+            if (not switched_to_ipm and SOLVER.method == "highs"
+                    and warm_start and n_vars >= 5000):
+                switched_to_ipm = True
+                rem = max(1.0, float(SOLVER.time_limit) - monotonic_elapsed)
+                log(f"master linear program {solve_number} warm primal simplex hit limit after "
+                    f"{monotonic_elapsed:.3f} s monotonic; switching to ipm ({rem:.1f} s remaining)")
+                h.setOptionValue("solver", "ipm")
+                continue
+            if pause_retries >= max_pause_retries:
+                return status, monotonic_elapsed
+            pause_retries += 1
+            rem = max(1.0, float(SOLVER.time_limit) - monotonic_elapsed)
+            log(f"master linear program {solve_number} hit wall-clock time limit after "
+                f"{monotonic_elapsed:.3f} s monotonic (budget {rem:.1f} s remaining; possible host pause); "
+                f"resuming from current basis (retry {pause_retries}/{max_pause_retries})")
 
     def add(self, column, round_num=0):
         k = column.key()
