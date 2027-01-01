@@ -5,8 +5,10 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/realjonathanhester/ride-hailing-simulator/optimal"
 	"github.com/realjonathanhester/ride-hailing-simulator/plugins/tomlsettings"
@@ -83,6 +85,9 @@ func runPrice(args []string) error {
 	c.flags(fs)
 	input := fs.String("input", "", "pricing request JSON")
 	output := fs.String("output", "", "pricing response JSON")
+	workers := fs.Int("workers", 0, "number of parallel pricing workers (0 uses all available cores)")
+	positiveOnly := fs.Bool("positive-only", false, "restrict pricing to requests with positive weight")
+	progressInterval := fs.Duration("progress-interval", 5*time.Second, "interval for pricing progress logs (0 disables progress logs)")
 	fs.Parse(args)
 	in, t, err := c.load()
 	if err != nil {
@@ -92,7 +97,16 @@ func runPrice(args []string) error {
 	if err := optimal.ReadJSON(*input, &req); err != nil {
 		return err
 	}
-	resp, err := optimal.PriceAll(in, t, req)
+	var progress io.Writer
+	if *progressInterval > 0 {
+		progress = os.Stdout
+	}
+	resp, err := optimal.PriceAllWithOptions(in, t, req, optimal.PriceOptions{
+		Workers:          *workers,
+		Progress:         progress,
+		ProgressInterval: *progressInterval,
+		PositiveOnly:     *positiveOnly,
+	})
 	if err != nil {
 		return err
 	}
