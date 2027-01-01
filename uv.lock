@@ -928,7 +928,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "highspy", specifier = ">=1.16.1" },
+    { name = "highspy", specifier = "==1.16.1" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "pandas" },

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Python dependencies for the benchmark tools and their tests"
 requires-python = ">=3.11"
 dependencies = [
-    "highspy>=1.16.1",
+    "highspy==1.16.1",
     "matplotlib",
     "numpy",
     "pandas",
