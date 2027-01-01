@@ -434,6 +434,51 @@ class DualSelectionTest(unittest.TestCase):
         np.testing.assert_allclose(centers[0], np.asarray(master_round1_center))
 
 
+    def test_persistent_highspy_warm_start_matches_cold_solve_after_add_purge_and_node_change(self):
+        mod = self.mod
+        c0 = mod.Column(0, [0], [False])
+        c1 = mod.Column(1, [1], [False])
+        c2 = mod.Column(0, [0, 1], [False, False])
+        c3 = mod.Column(1, [1, 2], [False, False])
+        c4 = mod.Column(0, [2], [False])
+        master = mod.Master(3, 2, [c0, c1])
+        old_disp = mod.SOLVER.display
+        try:
+            mod.SOLVER.display = False
+            root = mod.Node()
+            v1, cols1, x1, _, _, _ = master.solve(root, None)
+            self.assertAlmostEqual(v1, 2.0, places=6)
+            first_model = master._highs
+
+            # Add columns and re-solve warm on the same persistent HiGHS instance.
+            master.add(c2, round_num=1)
+            master.add(c3, round_num=1)
+            master.add(c4, round_num=1)
+            v2, cols2, x2, _, _, _ = master.solve(root, None)
+            self.assertIs(master._highs, first_model)
+            self.assertAlmostEqual(v2, 3.0, places=6)
+
+            # Purge an inactive column and re-solve warm; must match a cold solve.
+            master.last_active[c4.key()] = 0
+            master.last_active[c2.key()] = 5
+            master.last_active[c3.key()] = 5
+            purged = master.purge(round_num=5, threshold=2, max_age=2, protected_keys={c2.key(), c3.key()})
+            self.assertGreaterEqual(purged, 1)
+            v3, _, _, _, _, _ = master.solve(root, None)
+            self.assertIs(master._highs, first_model)
+            cold = mod.Master(3, 2, list(master.columns))
+            v3_cold, _, _, _, _, _ = cold.solve(root, None)
+            self.assertAlmostEqual(v3, v3_cold, places=6)
+
+            # Changing the node rebuilds cleanly.
+            branch_node = mod.Node(forced_out={2})
+            v4, _, _, _, _, _ = master.solve(branch_node, None)
+            self.assertIsNot(master._highs, first_model)
+            self.assertAlmostEqual(v4, 2.0, places=6)
+        finally:
+            mod.SOLVER.display = old_disp
+
+
 @unittest.skipIf(shutil.which("go") is None, "go is not installed")
 class OptimalSolverTest(unittest.TestCase):
     @classmethod

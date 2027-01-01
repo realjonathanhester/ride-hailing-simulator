@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 
+import highspy
 import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
@@ -103,7 +104,7 @@ class SolverOptions:
                  purge_age=2, purge_rc_threshold=0.05,
                  integer_bound_every=5, integer_bound_time_limit=15.0,
                  checkpoint=True, checkpoint_file=None, inputs=None,
-                 max_rounds=0, stop_gap=0):
+                 max_rounds=0, stop_gap=0, pricing_workers=0):
         self.method = method
         self.time_limit = time_limit
         self.display = display
@@ -120,6 +121,7 @@ class SolverOptions:
         self.inputs = inputs
         self.max_rounds = max_rounds
         self.stop_gap = stop_gap
+        self.pricing_workers = pricing_workers
         self.solves = 0
 
 
@@ -342,6 +344,135 @@ class Master:
         self.initial_count = len(self.columns)
         self.keys = {c.key() for c in self.columns}
         self.last_active = {c.key(): 0 for c in self.columns}
+        self._highs = None
+        self._highs_sig = None
+        self._highs_cols = []
+        self._highs_col_keys = set()
+        self._highs_artificial = []
+
+    def _reset_model(self):
+        self._highs = None
+        self._highs_sig = None
+        self._highs_cols = []
+        self._highs_col_keys = set()
+        self._highs_artificial = []
+
+    def _add_columns_to_highs(self, h, cols_to_add, forced_index, long_limit):
+        if not cols_to_add:
+            return
+        shift_base = self.n
+        long_row = self.n + self.m
+        eq_base = self.n + self.m + (1 if long_limit is not None else 0)
+        starts = [0]
+        indices = []
+        values = []
+        costs = np.empty(len(cols_to_add), dtype=np.float64)
+        for k, c in enumerate(cols_to_add):
+            costs[k] = -float(len(c.trips))
+            for j in c.trips:
+                indices.append(j)
+                values.append(1.0)
+                if j in forced_index:
+                    indices.append(eq_base + forced_index[j])
+                    values.append(1.0)
+            indices.append(shift_base + c.shift)
+            values.append(1.0)
+            if long_limit is not None:
+                count = sum(1 for flag in c.long if flag)
+                if count:
+                    indices.append(long_row)
+                    values.append(float(count))
+            starts.append(len(indices))
+        h.addCols(
+            len(cols_to_add),
+            costs,
+            np.zeros(len(cols_to_add), dtype=np.float64),
+            np.full(len(cols_to_add), highspy.kHighsInf, dtype=np.float64),
+            len(indices),
+            np.array(starts[:-1], dtype=np.int32),
+            np.array(indices, dtype=np.int32),
+            np.array(values, dtype=np.float64),
+        )
+
+    def _build_highs_model(self, cols, forced, long_limit, artificial, big_m):
+        h = highspy.Highs()
+        n_ub = self.n + self.m + (1 if long_limit is not None else 0)
+        n_eq = len(forced)
+        n_rows = n_ub + n_eq
+        lower = np.full(n_rows, -highspy.kHighsInf, dtype=np.float64)
+        upper = np.ones(n_rows, dtype=np.float64)
+        if long_limit is not None:
+            upper[self.n + self.m] = float(long_limit)
+        if n_eq > 0:
+            lower[n_ub:] = 1.0
+        h.addRows(
+            n_rows, lower, upper, 0,
+            np.array([], dtype=np.int32),
+            np.array([], dtype=np.int32),
+            np.array([], dtype=np.float64),
+        )
+        forced_index = {j: r for r, j in enumerate(forced)}
+        self._add_columns_to_highs(h, cols, forced_index, long_limit)
+        if artificial:
+            starts = [0]
+            indices = []
+            values = []
+            costs = np.full(len(artificial), float(big_m), dtype=np.float64)
+            for j in artificial:
+                indices.append(j)
+                values.append(1.0)
+                indices.append(n_ub + forced_index[j])
+                values.append(1.0)
+                starts.append(len(indices))
+            h.addCols(
+                len(artificial),
+                costs,
+                np.zeros(len(artificial), dtype=np.float64),
+                np.full(len(artificial), highspy.kHighsInf, dtype=np.float64),
+                len(indices),
+                np.array(starts[:-1], dtype=np.int32),
+                np.array(indices, dtype=np.int32),
+                np.array(values, dtype=np.float64),
+            )
+        return h
+
+    def _run_highs_lp(self, h, solve_number, shape, warm_start, n_vars):
+        h.setOptionValue("output_flag", bool(SOLVER.display))
+        h.setOptionValue("threads", max(1, SOLVER.pricing_workers) if SOLVER.pricing_workers > 0 else 0)
+        if SOLVER.method == "highs-ipm":
+            h.setOptionValue("solver", "ipm")
+        elif SOLVER.method == "highs-ds":
+            h.setOptionValue("solver", "simplex")
+            h.setOptionValue("simplex_strategy", 1)
+        else:
+            if warm_start:
+                # Adding columns to an optimal basis preserves primal feasibility,
+                # so warm primal simplex avoids dual simplex degeneracy stalls.
+                h.setOptionValue("solver", "simplex")
+                h.setOptionValue("simplex_strategy", 4)
+            elif n_vars >= 5000:
+                h.setOptionValue("solver", "ipm")
+            else:
+                h.setOptionValue("solver", "choose")
+        h.setOptionValue("time_limit", float(SOLVER.time_limit))
+        started = time.monotonic()
+        h.run()
+        elapsed = time.monotonic() - started
+        status = h.getModelStatus()
+        # If warm primal simplex on a large degenerate LP hits a time limit,
+        # fall back to parallel IPM on the same model before giving up.
+        if (status == highspy.HighsModelStatus.kTimeLimit
+                and SOLVER.method == "highs" and warm_start and n_vars >= 5000
+                and elapsed < 0.9 * SOLVER.time_limit):
+            rem = max(1.0, float(SOLVER.time_limit) - elapsed)
+            log(f"master linear program {solve_number} warm primal simplex hit limit; switching to ipm ({rem:.1f} s remaining)")
+            h.setOptionValue("solver", "ipm")
+            h.setOptionValue("time_limit", rem)
+            t2 = time.monotonic()
+            h.run()
+            elapsed += time.monotonic() - t2
+            status = h.getModelStatus()
+        return status, elapsed
 
     def add(self, column, round_num=0):
         k = column.key()
@@ -417,6 +548,37 @@ class Master:
         shift_base = self.n
         long_row = self.n + self.m
         n_ub = self.n + self.m + (1 if long_limit is not None else 0)
+        sig = (node.forced_in, node.forced_out, long_limit)
+
+        # Reuse the persistent HiGHS model and its basis when the node and
+        # artificial structure have not changed; otherwise rebuild cold.
+        warm_start = False
+        if (self._highs is not None and self._highs_sig == sig
+                and not self._highs_artificial and not artificial):
+            h = self._highs
+            desired_keys = {c.key() for c in cols}
+            del_indices = [i for i, c in enumerate(self._highs_cols) if c.key() not in desired_keys]
+            if del_indices:
+                h.deleteVars(len(del_indices), np.array(del_indices, dtype=np.int32))
+                del_set = set(del_indices)
+                self._highs_cols = [c for i, c in enumerate(self._highs_cols) if i not in del_set]
+                self._highs_col_keys = {c.key() for c in self._highs_cols}
+            new_cols = [c for c in cols if c.key() not in self._highs_col_keys]
+            if new_cols:
+                forced_index = {j: r for r, j in enumerate(forced)}
+                self._add_columns_to_highs(h, new_cols, forced_index, long_limit)
+                self._highs_cols.extend(new_cols)
+                self._highs_col_keys.update(c.key() for c in new_cols)
+            cols = list(self._highs_cols)
+            warm_start = True
+        else:
+            h = self._build_highs_model(cols, forced, long_limit, artificial, big_m)
+            self._highs = h
+            self._highs_sig = sig
+            self._highs_cols = list(cols)
+            self._highs_col_keys = {c.key() for c in cols}
+            self._highs_artificial = list(artificial)
+
         ri, ci, vi = [], [], []
         for k, c in enumerate(cols):
             for j in c.trips:
@@ -426,8 +588,6 @@ class Master:
                 count = sum(1 for x in c.long if x)
                 if count:
                     ri.append(long_row); ci.append(k); vi.append(float(count))
-        # Artificial columns: one per uncovered forced-in request. Each covers
-        # its request in the forced equality and uses no shift.
         for a, j in enumerate(artificial):
             ri.append(j); ci.append(len(cols) + a); vi.append(1.0)
         n_vars = len(cols) + len(artificial)
@@ -447,53 +607,45 @@ class Master:
         cost = np.array([-float(len(c.trips)) for c in cols] + [big_m] * len(artificial))
         rows = n_ub + len(forced)
         nonzeros = int(A_ub.nnz + A_eq.nnz)
-        if artificial:
-            shape_extra = f", artificial columns {len(artificial)}"
-        else:
-            shape_extra = ""
+        shape_extra = f", artificial columns {len(artificial)}" if artificial else ""
+        mode_tag = "warm" if warm_start else "cold"
         SOLVER.solves += 1
         solve_number = SOLVER.solves
-        shape = f"{rows} rows, {n_vars} columns, {nonzeros} nonzeros, method {SOLVER.method}{shape_extra}"
+        shape = f"{rows} rows, {n_vars} columns, {nonzeros} nonzeros, method {SOLVER.method} ({mode_tag}){shape_extra}"
         log(f"master linear program {solve_number} start: {shape}, time limit {SOLVER.time_limit:g} s")
-        started = time.monotonic()
-        result = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq if forced else None, b_eq=b_eq if forced else None,
-                         bounds=(0, None), method=SOLVER.method,
-                         options={"disp": SOLVER.display, "time_limit": SOLVER.time_limit})
-        elapsed = time.monotonic() - started
-        if result.status == 1 and SOLVER.time_limit >= 10.0 and elapsed < 0.5 * SOLVER.time_limit:
-            log(f"master linear program {solve_number} hit wall-clock time limit after only {elapsed:.3f} s monotonic "
-                f"(possible host pause); retrying once")
-            started = time.monotonic()
-            result = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq if forced else None, b_eq=b_eq if forced else None,
-                             bounds=(0, None), method=SOLVER.method,
-                             options={"disp": SOLVER.display, "time_limit": SOLVER.time_limit})
-            elapsed = time.monotonic() - started
-        objective = f", objective {-result.fun:.6f}" if result.status == 0 else ""
-        log(f"master linear program {solve_number} end: {shape}, status {result.status} ({result.message.strip()})"
-            f"{objective}, elapsed {elapsed:.3f} s")
-        if result.status == 2:
+        status, elapsed = self._run_highs_lp(h, solve_number, shape, warm_start, n_vars)
+        info = h.getInfo()
+        is_opt = status == highspy.HighsModelStatus.kOptimal
+        is_infeas = status == highspy.HighsModelStatus.kInfeasible
+        is_tlim = status == highspy.HighsModelStatus.kTimeLimit
+        objective = f", objective {-float(info.objective_function_value):.6f}" if is_opt else ""
+        log(f"master linear program {solve_number} end: {shape}, status {status}{objective}, elapsed {elapsed:.3f} s")
+        if is_infeas:
             return None
-        if result.status == 1:
+        if is_tlim:
             raise RuntimeError(f"master linear program {solve_number} stopped at its time limit of "
-                               f"{SOLVER.time_limit:g} s without an optimal solution: {shape}; {result.message.strip()}")
-        if result.status != 0:
-            raise RuntimeError(f"master linear program {solve_number} failed: {shape}; {result.message}")
-        value = -float(result.fun)
-        u = np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
-        v = -np.asarray(result.eqlin.marginals, dtype=float) if forced else np.zeros(0)
+                               f"{SOLVER.time_limit:g} s without an optimal solution: {shape}; {status}")
+        if not is_opt:
+            raise RuntimeError(f"master linear program {solve_number} failed: {shape}; {status}")
+        sol = h.getSolution()
+        x_full = np.asarray(sol.col_value, dtype=float)
+        row_dual = np.asarray(sol.row_dual, dtype=float)
+        value = -float(info.objective_function_value)
+        u = np.maximum(-row_dual[:n_ub], 0.0)
+        v = -row_dual[n_ub:n_ub + len(forced)] if forced else np.zeros(0)
         dual_note = "original"
         if SOLVER.select_duals:
             u, v, dual_note = select_optimal_duals(
                 A_ub, b_ub, A_eq if forced else None, b_eq if forced else None,
                 cost, value, u, v, self.n, forced,
                 time_limit=min(SOLVER.dual_time_limit, SOLVER.time_limit),
-                x=result.x,
+                x=x_full,
             )
         rc = -cost - np.asarray(A_ub.T @ u).ravel()
         if forced:
             rc = rc - np.asarray(A_eq.T @ v).ravel()
-        artificial_used = float(np.sum(result.x[len(cols):])) if artificial else 0.0
-        x_real = np.asarray(result.x[:len(cols)], dtype=float)
+        artificial_used = float(np.sum(x_full[len(cols):])) if artificial else 0.0
+        x_real = np.asarray(x_full[:len(cols)], dtype=float)
         if artificial_used > 1e-7:
             # Report the trips served by real columns only.
             value = float(sum(len(c.trips) * x_real[k] for k, c in enumerate(cols)))
@@ -694,6 +846,7 @@ def load_checkpoint(path, phase, long_limit, master):
                            f"its inputs; use a new work directory or stamp a verified checkpoint")
     cols = [Column.from_list(item) for item in data["columns"]]
     master.columns = cols
+    master._reset_model()
     master.initial_count = int(data.get("initial_count", master.initial_count))
     master.keys = {c.key() for c in cols}
     last_active_list = data.get("last_active", [0] * len(cols))
@@ -1183,6 +1336,7 @@ def main():
     checkpoint_file_b = base + "_solve_b" + ext
     SOLVER.max_rounds = args.max_rounds
     SOLVER.stop_gap = args.stop_gap
+    SOLVER.pricing_workers = args.pricing_workers
 
     os.makedirs(args.work, exist_ok=True)
     os.makedirs(args.output, exist_ok=True)
