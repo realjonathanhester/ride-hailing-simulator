@@ -131,6 +131,83 @@ function LadderChart(props: { series: Series[]; yMin: number; yMax: number; tick
   );
 }
 
+
+type BarPanelSpec = {
+  title: string;
+  sub: string;
+  values: [number, number, number];
+  yMin: number;
+  yMax: number;
+  ticks: number[];
+  fmt: (v: number) => string;
+  hLine?: { value: number; label: string };
+};
+
+const MATCHING_CONFIG_LABELS = ["Baseline + queueing", "All improvements", "Perfect foresight*"];
+
+function MatchingComparisonChart(props: { ariaLabel: string; panels: BarPanelSpec[] }) {
+  const theme = useGrokTheme();
+  const W = 680;
+  const H = 235;
+  const gap = 22;
+  const padL = 8;
+  const padR = 8;
+  const panelW = (W - padL - padR - gap * (props.panels.length - 1)) / props.panels.length;
+  const plotL = 42;
+  const plotR = 8;
+  const plotT = 36;
+  const plotB = 46;
+  const pw = panelW - plotL - plotR;
+  const ph = H - plotT - plotB;
+  const barColors = [theme.text.tertiary, theme.dataviz.primary, theme.dataviz.secondary];
+
+  return (
+    <svg viewBox={"0 0 " + W + " " + H} width="100%" role="img" aria-label={props.ariaLabel}>
+      {props.panels.map((p: BarPanelSpec, pi: number) => {
+        const ox = padL + pi * (panelW + gap);
+        const ys = (v: number) => plotT + ph - ((v - p.yMin) / (p.yMax - p.yMin)) * ph;
+        const slotW = pw / 3;
+        const barW = slotW * 0.58;
+        return (
+          <g key={p.title} transform={"translate(" + ox + ",0)"}>
+            <text x={plotL + pw / 2} y={14} textAnchor="middle" fontSize={11} fontWeight={600} fill={theme.text.primary}>{p.title}</text>
+            <text x={plotL + pw / 2} y={27} textAnchor="middle" fontSize={9.5} fill={theme.text.secondary}>{p.sub}</text>
+            {p.ticks.map((t: number) => (
+              <g key={"y" + t}>
+                <line x1={plotL} x2={plotL + pw} y1={ys(t)} y2={ys(t)} stroke={theme.border.subtle} strokeWidth={1} />
+                <text x={plotL - 5} y={ys(t) + 3.5} textAnchor="end" fontSize={9.5} fill={theme.text.tertiary}>{t}</text>
+              </g>
+            ))}
+            {p.values.map((v: number, i: number) => {
+              const bx = plotL + i * slotW + (slotW - barW) / 2;
+              const by = ys(v);
+              const bh = Math.max(0, plotT + ph - by);
+              return (
+                <g key={MATCHING_CONFIG_LABELS[i]}>
+                  <rect x={bx} y={by} width={barW} height={bh} rx={2} fill={barColors[i]} />
+                  <text x={bx + barW / 2} y={by - 4} textAnchor="middle" fontSize={9.5} fontWeight={600} fill={theme.text.primary}>{p.fmt(v)}</text>
+                  <text x={bx + barW / 2} y={plotT + ph + 14} textAnchor="middle" fontSize={8.5} fill={theme.text.secondary}>
+                    {i === 0 ? "Baseline +" : i === 1 ? "Matcher + all" : "Perfect"}
+                  </text>
+                  <text x={bx + barW / 2} y={plotT + ph + 25} textAnchor="middle" fontSize={8.5} fill={theme.text.secondary}>
+                    {i === 0 ? "queueing" : i === 1 ? "improvements" : "foresight*"}
+                  </text>
+                </g>
+              );
+            })}
+            {p.hLine ? (
+              <g>
+                <line x1={plotL} x2={plotL + pw} y1={ys(p.hLine.value)} y2={ys(p.hLine.value)} stroke={theme.dataviz.other} strokeWidth={1.3} strokeDasharray="5 3" />
+                <text x={plotL + pw - 2} y={ys(p.hLine.value) - 4} textAnchor="end" fontSize={8.5} fontWeight={600} fill={theme.dataviz.other}>{p.hLine.label}</text>
+              </g>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 export default function App() {
   const pct = (v: number) => v + "%";
   return (
@@ -153,7 +230,9 @@ export default function App() {
         "Uber estimate, Uber 76% of US ride-hail trips: aggregationtheory.world/market/internet-ridehail (2025 benchmark, Gridwise driver-panel data)",
         "Tesla estimate, Waymo ~4,000 vehicles and 500,000 paid rides a week: robotaxireport.com/data/how-many-robotaxis-are-on-the-road (Dec 14, 2026, citing TechCrunch Sep 24, 2026)",
         "Tesla estimate cross-check, 438,000 Austin driverless miles in the week to Oct 18, 2026: electrek.co/2026/10/27/musk-robotaxi-victory-waymo-austin-miles (Oct 27, 2026)",
-        "Matching features: repository reports/insights_data/osrm_reruns_of_four_report_studies (real-road reruns of fleet size, batching windows, reassignment modes and forward dispatch, Dec 20, 2026) and reports/insights_data/density_ladder_osrm_rates_replicates_and_fixed_supply (extra replicates and fixed supply per request); repositioning ablations from earlier real-road simulator runs on the box (Dec 2026)",
+        "Matching features: repository reports/insights_data/osrm_reruns_of_four_report_studies (real-road reruns of fleet size, batching windows, driver reassignment modes and driver assignment queueing, Dec 20, 2026) and reports/insights_data/density_ladder_osrm_rates_replicates_and_fixed_supply (extra replicates and fixed supply per request); repositioning ablations from earlier real-road simulator runs on the box (Dec 2026)",
+        "Perfect-foresight schedule (64 requests/min, 1,532 shifts): offline optimal solver Solve B replay-verified results at /workspace/optimal_solver_64_rerun_stabilized/results/ (solve_summary.json, solution_b_metrics.json), paired with the baseline dispatch + driver assignment queueing run at /workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output/",
+        "Matcher with all improvements (64 requests/min, 1,532 shifts): serial OSRM run on the same requests.csv and supply_ramped.csv at /workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output/ (driver assignment queueing, tuned supply repositioning, and 20 s batch assignment; reassignment_enabled = false)",
       ]}
     >
       <TableOfContents
@@ -170,7 +249,7 @@ export default function App() {
           { label: "Findings from the real-road reruns", id: "directional" },
           { label: "Data gaps and next runs", id: "gaps" },
           { label: "Caveats and method notes", id: "caveats" },
-          { label: "Additional efficiency from matching improvements", id: "matching" },
+          { label: "Supply/demand matching technology (Question 3)", id: "matching" },
         ]}
       />
 
@@ -208,7 +287,7 @@ export default function App() {
             { title: "Tesla today: about 12 trips/min (range about 9 to 14)", detail: "Tesla's Austin fleet is put at about 700 to 833 cars (an unverified insider figure and a community count). Waymo's roughly 4,000 US vehicles do about 500,000 paid rides a week, about 17.9 trips per vehicle per day; if Tesla matches that, its Austin fleet does about 12,500 to 14,900 trips a day. Uber claims standalone AV fleets get about 30% fewer trips per vehicle per day than AVs on Uber (unverified), which lowers the rate to about 13.7 per vehicle per day. Applying Chicago's 12.3% evening share gives about 9.9 to 15.2 trips per minute across Tesla's roughly 690 sq mi Austin area, and about 9 to 14 inside the footprint if Tesla's trips follow the RideAustin geography. Cross-check: Tesla logged 438,000 driverless miles in Austin in the week to October 18, 2026, when its fleet was smaller, which implies a similar order of magnitude." },
             { title: "RideAustin trips stand in for Tesla and Uber trips", detail: "We assume the sampled RideAustin trips are not materially different from trips on Tesla or Uber, in trip length, geography or time pattern." },
             { title: "Roads and speeds", detail: "The simulation assumes cars follow OSRM routes at the OSRM route speeds (speed limits), with no live traffic." },
-            { title: "Matching engine", detail: "The simulation uses a fairly simple matching engine: the default dispatch matcher assigns each request as it arrives, with forward dispatch on and batching, repositioning, reassignment and pooling off." },
+            { title: "Matching engine", detail: "The simulation uses a fairly simple matching engine: the default dispatch matcher assigns each request as it arrives, with driver assignment queueing on and batching, repositioning, driver reassignments and pooling off." },
             { title: "Minimum service level", detail: "Completion at least 98% and p90 wait at most 600 s (10 minutes). There is no median condition." },
           ]}
         />
@@ -238,7 +317,7 @@ export default function App() {
           ]}
         />
         <Text>As both services gain density, the gap in trips per car-hour and in utilization narrows, from 16% to about 10% and from 8.4 to 6.6 points by the time Uber reaches 128 requests/min. Relative to Tesla's own utilization, Uber's lead shrinks from about 15% today to about 11% by then, so the gap narrows but does not close on the ladder. The empty-driving gap stays near 3.5 points, and the median wait gap narrows only modestly, from about 32 s to about 26 s.</Text>
-        <Text>For comparison, if Tesla's app holds share s of a pooled market at 128 requests/min, the densest level run, running standalone puts it at 128 \u00d7 s requests/min. The table shows what it gives up relative to having its cars in that pooled network.</Text>
+        <Text>Question 4 (standalone app vs pooled network): if Tesla's app holds share s of a pooled market at 128 requests/min, running standalone puts it at 128 \u00d7 s requests/min. The table shows what it gives up relative to having its cars in that pooled network.</Text>
         <Table
           columns={["Tesla's share of pooled demand", "Standalone level", "Trips per car-hour vs pooled", "Utilization vs pooled", "Extra cars online for the same demand", "Median wait at K*"]}
           rows={[
@@ -415,48 +494,68 @@ export default function App() {
             "The Tesla and Uber positions on the ladder are assumptions (about 12 and about 57 trips/min), not measured Austin demand. The 128 requests/min level is simply the densest level run.",
             "Tesla and Waymo figures come from company statements and community trackers as dated above; tracker fleet counts and service areas are estimates, and Uber's 30% figure is unaudited.",
             "All runs: OSRM real roads, reassignment off, default dispatch matcher, pooling off. Utilization, cars online and trips per car-hour for the K* runs were computed from each run's event log with the repository's density metrics script.",
-            "The December 20 reruns use the same setup, except the reassignment-mode study, which turns reassignment on, and the forward-dispatch study, which turns forward dispatch off. Batching and reassignment timings were measured one run at a time. Fleet-size and forward-dispatch timings were not.",
+            "The December 20 reruns use the same setup, except the driver-reassignment study, which turns driver reassignments on, and the driver-assignment-queueing study, which turns driver assignment queueing off. Batching and driver reassignment timings were measured one run at a time. Fleet-size and driver-assignment-queueing timings were not.",
             "Driver repositioning was not rerun on the rate ladder. Its row still describes earlier real-road holdout runs.",
           ]}
         />
       </Section>
-      <Section id="matching" heading="Additional efficiency from matching improvements">
-        <Text>Uber obviously has a very advanced matching engine, but the additional technology mostly gives marginal improvements in supply efficiency. The exception in our runs is forward dispatch, which mattered a lot once it was turned off on the real-road ladder. Forward dispatch, batching and driver reassignments below are from the December 20 real-road reruns, at each level's K* fleet. Driver repositioning was not part of that rerun and still comes from earlier real-road holdout runs.</Text>
+      <Section id="matching" heading="Supply/demand matching technology (Question 3)">
+        <Section heading="How much does matching technology matter? (64 requests/min)">
+          <Text>How much does matching technology matter for supply efficiency and rider waits? On the same 1,532 shifts and 7,680 requests at 64 requests/min (replicate 0, OSRM, full run), the charts and table below compare three configurations: (1) the baseline dispatch matcher with driver assignment queueing on and no other improvements; (2) the same matcher with all permitted improvements enabled (driver assignment queueing, tuned supply repositioning, and 20 s batch assignment, keeping driver reassignments off); and (3) a replay-verified perfect-foresight schedule from an offline solver (proven lower bound, not a proven optimum).</Text>
+          <MatchingComparisonChart
+            ariaLabel="Supply efficiency across three matching configurations at 64 requests per minute"
+            panels={[
+              { title: "Utilization (%)", sub: "Share of online time on trip", values: [58.9, 59.6, 61.7], yMin: 0, yMax: 75, ticks: [0, 25, 50, 75], fmt: (v: number) => v.toFixed(1) + "%" },
+              { title: "Trips / online car-hour", sub: "Completed trips / online hours", values: [3.96, 4.01, 4.21], yMin: 0, yMax: 5.0, ticks: [0, 1, 2, 3, 4, 5], fmt: (v: number) => v.toFixed(2) },
+              { title: "Empty-driving share (%)", sub: "Share of km without a rider", values: [24.0, 23.2, 26.5], yMin: 0, yMax: 35, ticks: [0, 10, 20, 30], fmt: (v: number) => v.toFixed(1) + "%" },
+            ]}
+          />
+          <MatchingComparisonChart
+            ariaLabel="Rider wait times and completion across three matching configurations at 64 requests per minute"
+            panels={[
+              { title: "Median wait (s)", sub: "Lower is better", values: [409, 349, 97], yMin: 0, yMax: 500, ticks: [0, 100, 200, 300, 400, 500], fmt: (v: number) => Math.round(v) + " s" },
+              { title: "p90 wait (s)", sub: "Service bar: \u2264 600 s", values: [1014, 881, 463], yMin: 0, yMax: 1200, ticks: [0, 300, 600, 900, 1200], fmt: (v: number) => Math.round(v).toLocaleString() + " s", hLine: { value: 600, label: "bar: 600 s" } },
+              { title: "Completion rate (%)", sub: "Service bar: \u2265 98%", values: [98.22, 98.20, 98.58], yMin: 95, yMax: 100, ticks: [95, 96, 97, 98, 99, 100], fmt: (v: number) => v.toFixed(2) + "%", hLine: { value: 98, label: "bar: 98%" } },
+            ]}
+          />
+          <Table
+            columns={["Measure", "Baseline + driver assignment queueing", "Matcher + all improvements", "Perfect-foresight schedule*"]}
+            rows={[
+              ["Completion rate", "98.22%", "98.20%", "98.58%"],
+              ["Cancellation rate", "1.78%", "1.80%", "1.42%"],
+              ["Median wait", "409 s", "349 s", "97 s"],
+              ["p90 wait", "1,014 s", "881 s", "463 s"],
+              ["Meets service bar", "no", "no", "yes"],
+              ["Utilization", "58.9%", "59.6%", "61.7%"],
+              ["Trips per online car-hour", "3.96", "4.01", "4.21"],
+              ["Empty-driving share of distance", "24.0%", "23.2%", "26.5%"],
+            ]}
+          />
+          <Text>Completion counts: baseline + driver assignment queueing 7,543 of 7,680 requests (137 canceled); matcher + all improvements 7,542 of 7,680 (138 canceled); perfect-foresight schedule 7,571 of 7,680 (109 unserved). The 1,532 shifts are fewer than this level's K* of 1,703 shifts, which is why neither online matcher meets the 600 s p90 bar here. These figures cover the full run, using realized online car-hours for all three. *Perfect foresight is a replay-verified feasible schedule (proven lower bound; proven upper bound 100.00%, gap up to 1.42% / 109 requests), not a deployable matcher.</Text>
+          <Text>On supply efficiency, the gap between the baseline matcher with driver assignment queueing and the perfect-foresight schedule is small: utilization rises from 58.9% to 61.7% (+2.8 percentage points), trips per online car-hour from 3.96 to 4.21 (+0.25, or +6.4%), and completion rate from 98.22% to 98.58% (+0.36 points), while the empty-driving share of distance is actually higher under perfect foresight (26.5% vs 24.0%, +2.5 points) because it drives farther empty to reach riders. On rider wait times, however, the gap is large: median wait drops from 409 s to 97 s (-312 s, or -76%) and p90 wait drops from 1,014 s to 463 s (-551 s, or -54%), clearing the 600 s bar. Turning on tuned supply repositioning and 20 s batch assignment closes part of the wait gap (median 349 s, p90 881 s) and nudges efficiency up (59.6% utilization, 4.01 trips per online car-hour, 23.2% empty-driving share).</Text>
+        </Section>
+        <Text>Across the individual feature studies below, driver assignment queueing, batching and driver reassignments are from the December 20 real-road reruns at each level's K* fleet. Driver repositioning was not part of that ladder rerun and comes from earlier real-road holdout runs (and from the 64 requests/min combined run above).</Text>
         <Table
           columns={["Feature", "Change in supply efficiency", "Change in rider wait times", "Evidence"]}
           rows={[
-            ["Forward dispatch", "Turning it off left no level meeting the bar. From 8 requests/min up, completion fell from about 99.5% to 82% to 93%, and steady-state utilization fell by 7 to 16 points (at 128 requests/min, from 67.2% to 50.9%). Not marginal.", "The median wait rose at every level except 1 request/min, where it stayed about the same (312 s to 311 s). At 128 requests/min it rose from 239 s to 630 s, and the p90 rose from 584 s to 1,085 s.", "Real-road rerun on the December 16 rate ladder, forward dispatch off against the default on, at each level's K* fleet."],
+            ["Driver assignment queueing", "Turning it off left no level meeting the bar. From 8 requests/min up, completion fell from about 99.5% to 82% to 93%, and steady-state utilization fell by 7 to 16 points (at 128 requests/min, from 67.2% to 50.9%). Not marginal.", "The median wait rose at every level except 1 request/min, where it stayed about the same (312 s to 311 s). At 128 requests/min it rose from 239 s to 630 s, and the p90 rose from 584 s to 1,085 s.", "Real-road rerun on the December 16 rate ladder, driver assignment queueing off against the default on, at each level's K* fleet."],
             ["Batching", "Steady-state utilization moved by at most 1.0 percentage point for windows of 5 to 60 s, and by at most 0.7 points from 4 requests/min up. Marginal.", "A 60 s window raised the median wait at seven of eight levels, by 8 to 41 s, and lowered it by 8 s at 4 requests/min. Some windows missed the p90 bar.", "Real-road rerun on the rate ladder, windows of 5, 10, 20, 30 and 60 s against 0 s, at each level's K* fleet, replicate 0."],
-            ["Driver reassignments", "Utilization and trips per online car-hour changed by less than 1 percentage point and by a few hundredths of a trip between re-decide all, new car only, and off. Marginal for efficiency.", "The p90 changed more than the median. At 1 request/min both reassignment modes give a p90 of 672 s, against 548 s with reassignment off. From 16 requests/min up, re-decide all has the lowest p90.", "Real-road rerun on the rate ladder, re-decide all and new car only against reassignment off, at each level's K* fleet."],
-            ["Driver repositioning", "Utilization changed by \u22120.15 to +0.01 percentage points, while the empty-driving share of distance rose (evening peak: 23.1% to 29.1%). Marginal for efficiency, at the cost of more empty miles.", "Median wait fell by 4 to 41 s and p90 wait by 26 to 62 s across three holdout sets.", "Our OSRM real-road runs on 1,000-request holdout sets, reassignment on, one run per set."],
-          ]}
-        />
-        <BulletList
-          items={[
-            "Supply efficiency barely moves with batching or repositioning. What repositioning buys is shorter waits, paid for with more empty driving.",
-            "Forward dispatch is the one feature that is far from marginal, and the real-road rerun shows the effect holds. With it off, no level meets the service bar.",
-            "Driver reassignments change waits at the low-density end and change supply efficiency very little.",
-            "Reassignment, which the real-road reruns section covers, is a related but separate feature: weakening it mostly moves the p90 wait, and it moves utilization very little.",
+            ["Driver reassignments", "Utilization and trips per online car-hour changed by less than 1 percentage point and by a few hundredths of a trip between re-decide all, new car only, and off. Marginal for efficiency.", "The p90 changed more than the median. At 1 request/min both reassignment modes give a p90 of 672 s, against 548 s with driver reassignments off. From 16 requests/min up, re-decide all has the lowest p90.", "Real-road rerun on the rate ladder, re-decide all and new car only against driver reassignments off, at each level's K* fleet."],
+            ["Driver repositioning", "Utilization changed by \u22120.15 to +0.01 percentage points on holdout sets, while empty-driving share rose (evening peak: 23.1% to 29.1%). Combined with 20 s batching at 64 requests/min (1,532 shifts), utilization rose from 58.9% to 59.6%.", "Median wait fell by 4 to 41 s and p90 wait by 26 to 62 s across three holdout sets. Combined with 20 s batching at 64 requests/min (1,532 shifts), median wait fell from 409 s to 349 s and p90 from 1,014 s to 881 s.", "OSRM real-road runs on 1,000-request holdout sets (one run per set) and the 64 requests/min 1,532-shift serial OSRM run above."],
           ]}
         />
         <Section heading="Perfect-foresight schedule at 64 requests/min">
-          <Text>An offline solver scheduled the same 1,532 shifts and 7,680 requests as the current dispatch matcher on the 64 requests/min replicate 0 run, with the same OSRM travel times, knowing every request in advance (perfect foresight). The schedule was replayed against those travel times and the shift rules. It is a feasible schedule, so the trips it completes are a proven lower bound on what the best schedule can complete. It is not a proven optimum: the proven upper bound is all 7,680 requests, so the best schedule could complete up to 109 more requests (1.42%). It is a reference for what better matching could achieve with these same cars, not a deployable matcher. The solver caps every wait at 750 s, and its p90 limit was 600 s.</Text>
-          <Table
-            columns={["Measure", "Perfect-foresight schedule", "Current matcher"]}
-            rows={[
-              ["Completion rate", "98.58%", "98.22%"],
-              ["Median wait", "97 s", "409 s"],
-              ["p90 wait", "463 s", "1,014 s"],
-              ["Meets service bar", "yes", "no"],
-              ["Utilization", "61.7%", "58.9%"],
-              ["Trips per online car-hour", "4.21", "3.96"],
-              ["Empty-driving share of distance", "26.5%", "24.0%"],
-            ]}
-          />
-          <Text>Completion counts: perfect-foresight schedule 7,571 of 7,680 requests; current matcher 7,543 of 7,680. The 1,532 shifts are fewer than this level's K* of 1,703 shifts, which is why the current matcher misses the p90 bar here. These figures cover the full run, not the steady-state window used for the ladder.</Text>
-          <Text>With the same cars, the perfect-foresight schedule completes 98.58% of requests against 98.22% for the current matcher, and riders wait much less: the median wait is 97 s against 409 s, and the p90 is 463 s against 1,014 s. Utilization is 61.7% against 58.9%, and trips per online car-hour are 4.21 against 3.96. The empty-driving share of distance is higher, 26.5% against 24.0%.</Text>
-          <Text>Online hours: both sides count each shift from its start until it goes offline, and a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free. On that basis the perfect-foresight schedule has 1,797 online car-hours and the matcher 1,905. The gap comes from the schedules. The matcher leaves cars busy past their scheduled end for longer in total: 284 car-hours past scheduled ends, against 171 for the perfect-foresight schedule. In the other direction, the matcher run stops once every request is resolved, which takes 44 cars offline before their scheduled end, about 5 car-hours. Utilization and trips per online car-hour use these realized online hours for both sides, over the full run.</Text>
+          <Text>The perfect-foresight schedule above comes from an offline solver that scheduled the same 1,532 shifts and 7,680 requests as the online matchers on the 64 requests/min replicate 0 run, with the same OSRM travel times, knowing every request in advance (perfect foresight). The schedule was replayed against those travel times and the shift rules. It is a feasible schedule, so the trips it completes (98.58%, or 7,571 of 7,680 requests) are a proven lower bound on what the best schedule can complete. It is not a proven optimum: the proven upper bound is all 7,680 requests (100.00%), so the best schedule could complete up to 109 more requests (1.42%). It is a reference for what better matching could achieve with these same cars, not a deployable matcher. The solver caps every wait at 750 s, and its p90 limit was 600 s.</Text>
+          <Text>Online hours: all three configurations count each shift from its start until it goes offline, and a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free. On that basis the perfect-foresight schedule has 1,797 online car-hours, the matcher with all improvements has 1,880, and the baseline matcher with driver assignment queueing has 1,905. The gap comes from the schedules. The baseline matcher leaves cars busy past their scheduled end for longer in total: 284 car-hours past scheduled ends, against 171 for the perfect-foresight schedule. In the other direction, the online matcher runs stop once every request is resolved, taking cars offline slightly before their scheduled end (44 cars and about 5 car-hours in the baseline run). Utilization and trips per online car-hour use these realized online hours for all three configurations, over the full run.</Text>
         </Section>
+        <BulletList
+          items={[
+            "Once driver assignment queueing is on, supply efficiency is already close to the perfect-foresight reference (58.9% vs 61.7% utilization and 3.96 vs 4.21 trips per online car-hour at 64 requests/min on 1,532 shifts), whereas rider wait times still have a large gap (median 409 s vs 97 s; p90 1,014 s vs 463 s).",
+            "Driver assignment queueing is the one feature that is far from marginal, and the real-road rerun shows the effect holds. With it off, no level meets the service bar.",
+            "Supply efficiency barely moves with batching or repositioning alone; combining tuned repositioning with 20 s batching trims waits substantially at 64 requests/min (median 409 s to 349 s, p90 1,014 s to 881 s).",
+            "Driver reassignments change waits at the low-density end and change supply efficiency very little.",
+          ]}
+        />
       </Section>
     </Page>
   );
