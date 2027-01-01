@@ -6,15 +6,15 @@ Brief for an agent to independently build a report with the same goals, then che
 
 1. How do today's standalone Tesla and today's Uber in Austin compare on utilization, trips per online car-hour, empty driving and rider waits?
 2. Does that gap shrink as both gain density, and by how much?
-3. How much does a standalone app give up against a pooled network, by its share of demand?
-4. How much does supply/demand matching technology change supply efficiency and waits? ie. how might more mature matching technology improve the metrics
+3. How much does supply/demand matching technology change supply efficiency and waits? ie. how might more mature matching technology improve the metrics
+4. How much does a standalone app give up against a pooled network, by its share of demand?
 
 ## Matcher building blocks
 
 We assume the building blocks of a matcher are:
 
 1. **Match requests with the nearest car.** Each request is assigned to the nearest available car.
-2. **Driver assignment queueing (aka "forward dispatch").** A car that is still finishing its current trip can be assigned its next request, which waits in its queue until that trip ends.
+2. **Driver assignment queueing.** A car that is still finishing its current trip can be assigned its next request, which waits in its queue until that trip ends.
 3. **Driver reassignment.** A request that is already assigned can be moved to a different car before pickup, when that car would serve it better.
 4. **Driver open state movement.** A car that is online with no assigned request (open) is moved toward an area short of cars. This is repositioning.
 
@@ -34,7 +34,7 @@ We assume the building blocks of a matcher are:
 3. **Fixed supply:** at every level, fleets at about 0.25, 0.28 and 0.32 online car-hours per request, to compare waits at equal supply.
 4. **Fleet around K\*:** half and twice K\* at every level.
 5. **Matching studies,** at each level's K\*: batching windows of 0 to 60 s; reassignment modes re-decide all, new car only and off; driver assignment queueing off against on.
-6. **Perfect-foresight bound,** at 64 requests/min, replicate 0, with the 1,532-shift fleet: an offline solver schedules the same shifts and requests as the current matcher, with the same OSRM travel times, knowing every request in advance. Its schedule is replayed against those travel times. It is a feasible schedule, so it is a proven lower bound on what the best schedule can complete, not a proven optimum, and it is a reference for what better matching could achieve with the same cars, not a deployable matcher. Compare completion rate, median and p90 wait, utilization, trips per online car-hour and empty-driving share with the current matcher on the same shifts, over the full run, counting online time the same way on both sides: a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free.
+6. **Three-way matching comparison and perfect-foresight bound,** at 64 requests/min, replicate 0, with the 1,532-shift fleet: compare (1) the baseline matcher with driver assignment queueing on and no other improvements, (2) the matcher with all permitted improvements enabled (driver assignment queueing, tuned supply repositioning, and 20 s batch assignment; driver reassignments off), and (3) an offline perfect-foresight solver scheduling the same shifts and requests with the same OSRM travel times, knowing every request in advance. Replay the offline schedule against those travel times. It is a feasible schedule, so it is a proven lower bound on what the best schedule can complete, not a proven optimum, and it is a reference for what better matching could achieve with the same cars, not a deployable matcher. Compare completion rate, median and p90 wait, utilization, trips per online car-hour and empty-driving share across all three over the full run, counting realized online time the same way: a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free.
 
 ## Tesla and Uber demand estimates
 
