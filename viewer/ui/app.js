@@ -105,6 +105,7 @@ const labelOverrides = {
   rider_meters_per_supply_meter: "Rider Meters per Supply Meter", rider_meters_driven_per_supply_meter: "Rider Meters Driven per Supply Meter",
   requests_served_per_supply_hour: "Requests Served per Supply Hour", request_id: "Request", supply_id: "Car",
   max_co_riders: "Max Co-riders", max_riders_aboard: "Max Riders Aboard", ridepool_type: "Ridepool Type",
+  forward_dispatch_rate: "Driver Assignment Queueing Rate",
   supply_utilization: "Supply Utilization", repositioning: "Repositioning", rider_wait: "Rider Wait", rider_inconvenience: "Rider Inconvenience",
 };
 const wordOverrides = { eta: "ETA", p90: "P90", id: "ID", sha256: "SHA-256", a: "A", b: "B" };
