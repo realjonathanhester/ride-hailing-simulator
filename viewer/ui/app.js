@@ -105,6 +105,7 @@ const labelOverrides = {
   rider_meters_per_supply_meter: "Rider Meters per Supply Meter", rider_meters_driven_per_supply_meter: "Rider Meters Driven per Supply Meter",
   requests_served_per_supply_hour: "Requests Served per Supply Hour", request_id: "Request", supply_id: "Car",
   max_co_riders: "Max Co-riders", max_riders_aboard: "Max Riders Aboard", ridepool_type: "Ridepool Type",
+  forward_dispatch_rate: "Driver Assignment Queueing Rate",
   supply_utilization: "Supply Utilization", repositioning: "Repositioning", rider_wait: "Rider Wait", rider_inconvenience: "Rider Inconvenience",
 };
 const wordOverrides = { eta: "ETA", p90: "P90", id: "ID", sha256: "SHA-256", a: "A", b: "B" };
@@ -525,7 +526,7 @@ function tripLegend(v) {
   const entry = (kind, text, hint) => `<span title="${escapeHTML(hint)}">${legendIcon(kind)} ${escapeHTML(text)}</span>`;
   return [entry("origin", "Pickup", "Where this rider is picked up"), entry("destination", "Dropoff", "Where this rider is dropped off"),
     ...(v.current_dropoffs.length ? [entry("current_dropoff", "Current dropoff",
-      "A dropoff the assigned car was already heading to, for a rider aboard, before it goes to this rider's pickup (forward dispatch)")] : [])].join(" ");
+      "A dropoff the assigned car was already heading to, for a rider aboard, before it goes to this rider's pickup (driver assignment queueing)")] : [])].join(" ");
 }
 function tripSection(v, mapID) {
   const t = v.trip;
@@ -695,7 +696,7 @@ function playbackLegend() {
     ` <span title="${escapeHTML(playbackHints.on_trip)}"><span class="swatch" style="background:${carColor("on_trip", 2)}"></span>Pooled</span>` +
     ` · <span title="A waiting rider's pickup point">${icon(icons.origin())} Pickup</span> <span title="Where a rider aboard is going">${icon(icons.destination())} Drop-off</span>` +
     ` · <span title="Shown with Previous and Next decision: the car given the request, and the pickup and dropoff it was assigned">Selected decision: <span class="swatch ring" style="border-color:${highlightColors.car}"></span>car <span class="swatch ring" style="border-color:${highlightColors.stop}"></span>pickup and dropoff,` +
-    ` ${icon(icons.current_dropoff())} the dropoff the car is heading to first (forward dispatch)</span>`;
+    ` ${icon(icons.current_dropoff())} the dropoff the car is heading to first (driver assignment queueing)</span>`;
 }
 // Fit the map to where most riders are: the 5th to 95th percentile of all
 // pickup and drop-off points, so a few far-out trips don't zoom it out.
@@ -893,7 +894,7 @@ async function playbackView(query) {
       ? `Decision &ndash; of ${decisions.length}: step through each car and request pairing the matcher chose`
       : `<strong>Decision ${d.index} of ${decisions.length}</strong> &middot; ${offset(d.at, "compact")} &middot; car ${supplyLink(d.supply_id)} &middot; request ${tripLink(d.request_id)}` +
         (d.reassigned_from ? ` &middot; reassigned from ${supplyLink(d.reassigned_from)}` : "") +
-        (d.forward_dispatch ? ` &middot; forward dispatch: first drops off ${d.current_dropoffs.map(stop => tripLink(stop.request_id)).join(", ")}` : "");
+        (d.forward_dispatch ? ` &middot; driver assignment queueing: first drops off ${d.current_dropoffs.map(stop => tripLink(stop.request_id)).join(", ")}` : "");
   }
   function selectDecision(k) {
     if (k < 0 || k >= decisions.length) return;
