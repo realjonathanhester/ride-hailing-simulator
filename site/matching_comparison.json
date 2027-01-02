@@ -1,0 +1,22 @@
+{
+  "requests_file": "/workspace/rate_ladder_plan/ladder_run/ladder/multiple_7.68_replicate_0/requests.csv",
+  "supply_file": "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply_ramped.csv",
+  "naive_directory": "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output",
+  "all_improvements_directory": "/workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output",
+  "perfect_foresight_directory": "/workspace/optimal_solver_64_rerun_stabilized/results",
+  "source_sha256": {
+    "/workspace/rate_ladder_plan/ladder_run/ladder/multiple_7.68_replicate_0/requests.csv": "a86dc08dab22d22de323f9373aa7323631cdf2d58eb428e7845fb9ab2eec254e",
+    "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply_ramped.csv": "6af60fe71184e6f06fefc57739f804ec541be913b2976cba08c9f08b88228200",
+    "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output/run_summary.csv": "4e8e4483937e5ad566f0ce975066c6eb80d6a92165e2162e937a917f1c0f1ecd",
+    "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output/run_metadata.csv": "f7f8fa1dd337c7eb03966657e8c3a50d78c71ad73814b2ed4717dae330af92d7",
+    "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output/supply_summary.csv": "3bf64c2ada4ed0f9471f35c4016dd3f7d291d31b0cc919567bdba9422c2fa9cc",
+    "/workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/output/dispatch_config.json": "4518ba55dc877c399a187e26902eac2bc8cad6600698c2b6a539aa0d0b4c092e",
+    "/workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output/run_summary.csv": "cc3672b9675f8d6461d8dd00192b05de780f1ad606c4cf8d5e2652768c0f1e1c",
+    "/workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output/run_metadata.csv": "7d5ca9e1068a107514c1e6f2bb4aa59aea43e255c8467e6e265160b5cb7a3ca2",
+    "/workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output/supply_summary.csv": "a8bb9ff14f5829c3a422ac0fed09375477fc4b0ac7f29e7dadca29e97db8f571",
+    "/workspace/robotaxi_report_matching_rework_work/runs/all_improvements_output/dispatch_config.json": "790d76151f4a8f0acf1c6791a759b72f2a44e3874692c04494bd6f85551a49ec",
+    "/workspace/optimal_solver_64_rerun_stabilized/results/solve_summary.json": "9f896154da58836c10348784df496ccec3a03ad1b8094ed3c1692d85f27661d3",
+    "/workspace/optimal_solver_64_rerun_stabilized/results/solution_b_metrics.json": "69408ffb7e964ce2e97491b371b5e3d7ca2b32f53579940fd27025fa4187aa33",
+    "/workspace/optimal_solver_64_rerun_stabilized/results/solution_b_assignments.csv": "3d0f8e98e6e32f9bb4278e30797f6a94ced25cb389134b459100178e0e8013f0"
+  }
+}
