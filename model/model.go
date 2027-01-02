@@ -126,11 +126,18 @@ type Supply struct {
 	NumAvailableSeats *int
 }
 
-// Segment is a piece of a leg driven at constant speed.
+// Segment is a piece of a leg driven at constant speed, unless it carries
+// per-edge road speeds.
 type Segment struct {
 	Polyline        []Location
 	DistanceMeters  int64
 	DurationSeconds int64
+	// EdgeSeconds and EdgeMeters, when set, are the road duration and
+	// distance of each edge between consecutive Polyline points, one entry
+	// per edge (len(Polyline)-1). They let a router report that the speed
+	// varies along the segment. Empty means constant speed along it.
+	EdgeSeconds []float64
+	EdgeMeters  []float64
 }
 
 // Leg connects two consecutive stops.
