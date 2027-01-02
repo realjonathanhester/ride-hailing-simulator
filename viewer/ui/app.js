@@ -239,17 +239,51 @@ function planarMeters(a, b) {
 }
 // Pieces shorter than this (encoded-polyline noise, mid-block jogs) are not a reliable heading.
 const minHeadingMeters = 8;
+// Cumulative piece lengths along a polyline, cached per path array so playback
+// interpolates thousands of cars per frame without reallocating arrays.
+const pathMetricsCache = new WeakMap();
+function pathMetrics(points) {
+  let cached = pathMetricsCache.get(points);
+  if (cached) return cached;
+  const n = Math.max(0, points.length - 1);
+  const lengths = new Float64Array(n);
+  const cum = new Float64Array(n);
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const m = planarMeters(points[i], points[i + 1]);
+    lengths[i] = m;
+    total += m;
+    cum[i] = total;
+  }
+  cached = { lengths, cum, total };
+  pathMetricsCache.set(points, cached);
+  return cached;
+}
+function findPieceIndex(cum, lengths, target) {
+  let lo = 0, hi = cum.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo < lengths.length - 1 && lengths[lo] === 0) lo++;
+  return lo;
+}
 // The point at fraction f of a path's length, and the piece it lies on.
 function alongPath(points, f) {
-  const lengths = points.slice(1).map((q, i) => planarMeters(points[i], q));
-  let target = f * lengths.reduce((n, x) => n + x, 0);
-  for (let i = 0; i < lengths.length; i++) {
+  if (!points || points.length < 2) return [points?.[0] || { lat: 0, lng: 0 }, points?.[0], points?.[0]];
+  if (points.length === 2) {
+    const a = points[0], b = points[1];
+    return [{ lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f }, a, b];
+  }
+  const { lengths, cum, total } = pathMetrics(points);
+  if (total > 0) {
+    const target = Math.max(0, Math.min(1, f)) * total;
+    const i = findPieceIndex(cum, lengths, target);
     const a = points[i], b = points[i + 1];
-    if (lengths[i] > 0 && (target <= lengths[i] || i === lengths.length - 1)) {
-      const g = Math.min(1, target / lengths[i]);
-      return [{ lat: a.lat + (b.lat - a.lat) * g, lng: a.lng + (b.lng - a.lng) * g }, a, b];
-    }
-    target -= lengths[i];
+    const prev = i > 0 ? cum[i - 1] : 0;
+    const g = lengths[i] > 0 ? Math.min(1, Math.max(0, (target - prev) / lengths[i])) : 0;
+    return [{ lat: a.lat + (b.lat - a.lat) * g, lng: a.lng + (b.lng - a.lng) * g }, a, b];
   }
   const a = points[0], b = points[points.length - 1];
   return [{ lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f }, a, b];
@@ -266,21 +300,13 @@ function heading(from, to) {
 // keeps the previous heading.
 function pathHeading(points, f) {
   if (!points || points.length < 2) return null;
-  const lengths = [];
-  let total = 0;
-  for (let i = 0; i < points.length - 1; i++) {
-    const m = planarMeters(points[i], points[i + 1]);
-    lengths.push(m);
-    total += m;
-  }
+  const { lengths, cum, total } = pathMetrics(points);
   if (total < minHeadingMeters) return null;
-  let remain = Math.max(0, Math.min(1, f)) * total, i = 0;
-  for (; i < lengths.length; i++) {
-    if (lengths[i] > 0 && (remain <= lengths[i] || i === lengths.length - 1)) break;
-    remain -= lengths[i];
-  }
+  const target = Math.max(0, Math.min(1, f)) * total;
+  const i = findPieceIndex(cum, lengths, target);
   const here = points[i], next = points[i + 1];
-  const g = lengths[i] > 0 ? Math.min(1, remain / lengths[i]) : 0;
+  const prev = i > 0 ? cum[i - 1] : 0;
+  const g = lengths[i] > 0 ? Math.min(1, Math.max(0, (target - prev) / lengths[i])) : 0;
   const at = { lat: here.lat + (next.lat - here.lat) * g, lng: here.lng + (next.lng - here.lng) * g };
   if (lengths[i] >= minHeadingMeters) return heading(here, next);
   let acc = lengths[i] * (1 - g), end = next;
@@ -665,7 +691,7 @@ async function compareTripView(id) {
 }
 
 // ---------- Playback ----------
-let playbackTimer = null;
+let playbackTimer = null, playbackCleanup = null;
 const playbackStates = ["idle", "en_route", "on_trip", "repositioning", "going_offline"];
 const playbackHints = {
   waiting: "Requests not yet picked up: open, assigned, or with a car on the way",
@@ -707,6 +733,455 @@ function fitActivity(map, data) {
   const lats = points.map(p => p.lat), lngs = points.map(p => p.lng);
   map.fitBounds(new google.maps.LatLngBounds({ lat: q(lats, 0.05), lng: q(lngs, 0.05) }, { lat: q(lats, 0.95), lng: q(lngs, 0.95) }));
 }
+// ---------- Single-canvas playback layer & double-buffered windows ----------
+// Playback renders all cars and active request pins on one HTML5 Canvas
+// OverlayView instead of thousands of individual Google Maps Markers. Pre-rendered
+// offscreen sprites avoid per-frame async SVG image decoding (which made classic
+// Markers blink and disappear when hundreds of cars rotated each frame).
+
+const mercX = lng => (lng + 180) / 360;
+const mercY = lat => {
+  const sin = Math.sin(Math.max(-85.05112878, Math.min(85.05112878, lat)) * Math.PI / 180);
+  return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
+};
+
+// Affine Web Mercator -> container pixel projector built from two reference points.
+function createMercatorProjector(sw, ne, pSW, pNE) {
+  const mx0 = mercX(sw.lng), mx1 = mercX(ne.lng);
+  const my0 = mercY(sw.lat), my1 = mercY(ne.lat);
+  const dmx = mx1 - mx0, dmy = my1 - my0;
+  if (Math.abs(dmx) < 1e-12 || Math.abs(dmy) < 1e-12) return null;
+  const sx = (pNE.x - pSW.x) / dmx;
+  const sy = (pNE.y - pSW.y) / dmy;
+  return {
+    x: lng => pSW.x + (mercX(lng) - mx0) * sx,
+    y: lat => pSW.y + (mercY(lat) - my0) * sy,
+  };
+}
+
+// Binary search for a car's segment covering at (with optional previous-segment carry-over).
+function findCarSegment(segments, at, now, end) {
+  const n = segments.length;
+  if (n === 0) return null;
+  let lo = 0, hi = n - 1, idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].start_at <= at) { idx = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  if (idx >= 0) {
+    const s = segments[idx];
+    if (s.start_at <= at && at < s.end_at) return s;
+    if (now < end && s.start_at <= now && now <= s.end_at) return s;
+    // Carry the last known non-offline state across any brief boundary gap inside the window.
+    if (idx + 1 < n && s.state !== "offline") return s;
+  }
+  return null;
+}
+
+// Double-buffered window loader: keeps resolved windows in memory, preloads ahead
+// of the playhead, and never blocks an animation frame while the next window loads.
+function createWindowBuffer({ start, end, windowSeconds, loadWindow }) {
+  const ready = new Map();
+  const pending = new Map();
+  const windowStart = t => start + Math.floor(Math.max(0, t - start) / windowSeconds) * windowSeconds;
+
+  function preload(from) {
+    if (from > end || from < start) return Promise.resolve(null);
+    if (ready.has(from)) return Promise.resolve(ready.get(from));
+    if (pending.has(from)) return pending.get(from);
+    const to = Math.min(from + windowSeconds, end);
+    const promise = Promise.resolve(loadWindow(from, to)).then(data => {
+      if (data) ready.set(from, data);
+      pending.delete(from);
+      return data;
+    }, err => {
+      pending.delete(from);
+      throw err;
+    });
+    pending.set(from, promise);
+    return promise;
+  }
+
+  function evictAround(t) {
+    const cur = windowStart(t);
+    for (const key of ready.keys()) {
+      if (key < cur - windowSeconds || key > cur + 3 * windowSeconds) ready.delete(key);
+    }
+  }
+
+  function prefetchAround(t, speed = 60) {
+    const cur = windowStart(t);
+    preload(cur + windowSeconds).catch(() => {});
+    if ((t - cur) >= windowSeconds * 0.5 || speed >= 300) {
+      preload(cur + 2 * windowSeconds).catch(() => {});
+    }
+    evictAround(t);
+  }
+
+  return {
+    windowStart,
+    getReady: t => ready.get(windowStart(t)) || null,
+    isPending: t => pending.has(windowStart(t)),
+    preload,
+    ensure: t => preload(windowStart(t)),
+    prefetchAround,
+    readyCount: () => ready.size,
+  };
+}
+
+// Computes one playback frame's car and request lists. When data is null (next
+// chunk still loading), carries every car's last known state forward instead of
+// dropping markers.
+function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastRequests }) {
+  const at = now >= end ? end - 0.001 : now;
+  const byState = Object.fromEntries(playbackStates.map(s => [s, 0]));
+  const carsList = [];
+  const requestsList = [];
+  let open = 0, active = 0;
+
+  if (!data) {
+    for (const entry of lastKnownCars.values()) {
+      let lat = entry.lat, lng = entry.lng, rotation = entry.rotation;
+      const seg = entry.seg;
+      if (seg && seg.start_at <= now && now <= seg.end_at) {
+        const f = seg.end_at > seg.start_at ? Math.min(1, Math.max(0, (now - seg.start_at) / (seg.end_at - seg.start_at))) : 0;
+        const path = seg.path || [seg.from, seg.to];
+        const [p] = alongPath(path, f);
+        lat = p.lat; lng = p.lng;
+        if (!tracks.has(entry.supply_id)) tracks.set(entry.supply_id, {});
+        const stopped = path.length <= 2 && planarMeters(path[0], path[path.length - 1]) === 0;
+        rotation = trackHeading(tracks.get(entry.supply_id), p, now, path, f, stopped);
+        entry.lat = lat; entry.lng = lng; entry.rotation = rotation;
+      }
+      byState[entry.state] = (byState[entry.state] || 0) + 1;
+      carsList.push({ supply_id: entry.supply_id, lat, lng, rotation, color: entry.color, state: entry.state, riders_aboard: entry.riders_aboard });
+    }
+    for (const req of lastRequests) {
+      if (req.kind === "origin") open++;
+      else active++;
+      requestsList.push(req);
+    }
+    return { carsList, requestsList, byState, open, active, carried: true };
+  }
+
+  const liveCars = new Set();
+  for (const car of data.cars) {
+    const seg = findCarSegment(car.segments, at, now, end);
+    if (!seg) continue;
+    const f = seg.end_at > seg.start_at ? Math.min(1, Math.max(0, (now - seg.start_at) / (seg.end_at - seg.start_at))) : 0;
+    const path = seg.path || [seg.from, seg.to];
+    const [p] = alongPath(path, f);
+    if (!tracks.has(car.supply_id)) tracks.set(car.supply_id, {});
+    const stopped = path.length <= 2 && planarMeters(path[0], path[path.length - 1]) === 0;
+    const rotation = trackHeading(tracks.get(car.supply_id), p, now, path, f, stopped);
+    const color = carColor(seg.state, seg.riders_aboard);
+    byState[seg.state] = (byState[seg.state] || 0) + 1;
+    liveCars.add(car.supply_id);
+    const item = { supply_id: car.supply_id, lat: p.lat, lng: p.lng, rotation, color, state: seg.state, riders_aboard: seg.riders_aboard };
+    carsList.push(item);
+    lastKnownCars.set(car.supply_id, { ...item, seg });
+  }
+  for (const id of tracks.keys()) if (!liveCars.has(id)) tracks.delete(id);
+  for (const id of lastKnownCars.keys()) if (!liveCars.has(id)) lastKnownCars.delete(id);
+
+  for (const r of data.requests) {
+    const until = r.pickup_at ?? r.canceled_at ?? end;
+    let kind = null;
+    if (r.requested_at <= at && at < until) { kind = "origin"; open++; }
+    else if (r.pickup_at !== undefined && r.pickup_at <= at && at < (r.dropoff_at ?? end)) { kind = "destination"; active++; }
+    if (!kind) continue;
+    const pt = kind === "origin" ? r.origin : r.destination;
+    requestsList.push({ key: `${r.request_id}:${kind}`, kind, lat: pt.lat, lng: pt.lng, request: r });
+  }
+  return { carsList, requestsList, byState, open, active, carried: false };
+}
+
+// Synchronous offscreen Canvas 2D sprite cache matching icons.car, icons.origin, and icons.destination.
+// Car sprites are lazily cached per (color, 5-degree heading) at the display DPR so each
+// frame draws thousands of cars with fast axis-aligned blits instead of per-car transforms.
+function createPlaybackSprites(dpr) {
+  const scale = Math.min(Math.max(1, dpr || 1), 2);
+  const baseCarCache = new Map();
+  const rotatedCarCache = new Map();
+
+  function makeCanvas(w, h) {
+    const c = document.createElement("canvas");
+    c.width = Math.round(w * scale);
+    c.height = Math.round(h * scale);
+    const ctx = c.getContext("2d");
+    ctx.scale(scale, scale);
+    return { c, ctx };
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+  function baseCar(color) {
+    let sprite = baseCarCache.get(color);
+    if (sprite) return sprite;
+    const { c, ctx } = makeCanvas(22, 34);
+    roundRect(ctx, 2, 2, 18, 30, 6);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(5, 10);
+    ctx.quadraticCurveTo(11, 6, 17, 10);
+    ctx.lineTo(16, 15);
+    ctx.lineTo(6, 15);
+    ctx.closePath();
+    ctx.fillStyle = "#cfe3ff";
+    ctx.fill();
+    ctx.strokeStyle = "#123";
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(6, 24);
+    ctx.lineTo(16, 24);
+    ctx.lineTo(17, 28);
+    ctx.quadraticCurveTo(11, 30, 5, 28);
+    ctx.closePath();
+    ctx.fillStyle = "#cfe3ff";
+    ctx.fill();
+    ctx.strokeStyle = "#123";
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+    ctx.fillStyle = "#fff6b0";
+    roundRect(ctx, 4, 2.8, 4, 2, 1); ctx.fill();
+    roundRect(ctx, 14, 2.8, 4, 2, 1); ctx.fill();
+    ctx.fillStyle = "#ff5a5a";
+    roundRect(ctx, 4.5, 29.4, 3.5, 1.6, 0.8); ctx.fill();
+    roundRect(ctx, 14, 29.4, 3.5, 1.6, 0.8); ctx.fill();
+    baseCarCache.set(color, c);
+    return c;
+  }
+  function carSprite(color, rotation) {
+    const deg = roundRotation(rotation);
+    const key = color + " " + deg;
+    let sprite = rotatedCarCache.get(key);
+    if (sprite) return sprite;
+    const { c, ctx } = makeCanvas(34, 34);
+    ctx.translate(17, 17);
+    ctx.rotate(deg * Math.PI / 180);
+    ctx.drawImage(baseCar(color), -11, -17, 22, 34);
+    rotatedCarCache.set(key, c);
+    return c;
+  }
+
+  // Origin (waiting rider) sprite: 28x36, anchor (14, 34)
+  const originSprite = (() => {
+    const { c, ctx } = makeCanvas(28, 36);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath(); ctx.ellipse(14, 34, 7, 1.6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#1e66d0"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.arc(12, 7, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(7, 13); ctx.lineTo(17, 13); ctx.lineTo(16, 23); ctx.lineTo(14.5, 23);
+    ctx.lineTo(13.7, 33); ctx.lineTo(11.1, 33); ctx.lineTo(10.5, 25); ctx.lineTo(9.9, 33);
+    ctx.lineTo(7.3, 33); ctx.lineTo(6.5, 23); ctx.lineTo(5, 23); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = "#1e66d0"; ctx.lineWidth = 3; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(16.5, 14.5); ctx.lineTo(22, 6.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(7.5, 14.5); ctx.lineTo(4.5, 21); ctx.stroke();
+    ctx.fillStyle = "#f2c9a0"; ctx.strokeStyle = "#1e66d0"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(22.6, 5.4, 2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    return c;
+  })();
+
+  // Destination (checkered flag) sprite: 28x36, anchor (6, 34)
+  const destinationSprite = (() => {
+    const { c, ctx } = makeCanvas(28, 36);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath(); ctx.ellipse(6, 34, 5, 1.4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#333";
+    roundRect(ctx, 4.5, 2, 2.6, 32, 1); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = "#222"; ctx.lineWidth = 1;
+    ctx.fillRect(7, 3, 18, 13.5); ctx.strokeRect(7, 3, 18, 13.5);
+    ctx.fillStyle = "#222";
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 4; col++) {
+        if ((row + col) % 2 === 0) ctx.fillRect(7 + col * 4.5, 3 + row * 4.5, 4.5, 4.5);
+      }
+    }
+    return c;
+  })();
+
+  return { scale, carSprite, originSprite, destinationSprite };
+}
+
+function createPlaybackLayer(map, onHit) {
+  let sprites = createPlaybackSprites(window.devicePixelRatio || 1);
+  let carsList = [];
+  let requestsList = [];
+  let currentNow = 0;
+  let canvas = null;
+  let ctx = null;
+  let listeners = [];
+  let lastDrawStats = { carsDrawn: 0, requestsDrawn: 0, drawMs: 0 };
+
+  class PlaybackOverlay extends google.maps.OverlayView {
+    onAdd() {
+      canvas = document.createElement("canvas");
+      canvas.className = "rhs-playback-canvas";
+      canvas.style.position = "absolute";
+      canvas.style.pointerEvents = "none";
+      this.getPanes().overlayLayer.appendChild(canvas);
+      ctx = canvas.getContext("2d");
+      const redraw = () => this.draw();
+      listeners = [
+        map.addListener("bounds_changed", redraw),
+        map.addListener("center_changed", redraw),
+        map.addListener("zoom_changed", redraw),
+        map.addListener("click", e => this.handleClick(e)),
+      ];
+    }
+    onRemove() {
+      listeners.forEach(l => google.maps.event.removeListener(l));
+      listeners = [];
+      if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      canvas = null;
+      ctx = null;
+    }
+    getProjector(projection) {
+      const bounds = map.getBounds();
+      if (bounds) {
+        const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+        const pSW = projection.fromLatLngToContainerPixel(sw);
+        const pNE = projection.fromLatLngToContainerPixel(ne);
+        if (pSW && pNE) {
+          const fast = createMercatorProjector({ lat: sw.lat(), lng: sw.lng() }, { lat: ne.lat(), lng: ne.lng() }, pSW, pNE);
+          if (fast) return fast;
+        }
+      }
+      return {
+        x: (lng, lat) => projection.fromLatLngToContainerPixel(new google.maps.LatLng(lat, lng)).x,
+        y: (lat, lng) => projection.fromLatLngToContainerPixel(new google.maps.LatLng(lat, lng)).y,
+      };
+    }
+    draw() {
+      if (!canvas || !ctx) return;
+      const projection = this.getProjection();
+      if (!projection) return;
+      const div = map.getDiv();
+      const w = div.clientWidth, h = div.clientHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const t0 = performance.now();
+      const originLatLng = projection.fromContainerPixelToLatLng(new google.maps.Point(0, 0));
+      const topLeft = originLatLng ? projection.fromLatLngToDivPixel(originLatLng) : null;
+      if (!topLeft) return;
+      canvas.style.left = `${topLeft.x}px`;
+      canvas.style.top = `${topLeft.y}px`;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const proj = this.getProjector(projection);
+      const pad = 40;
+      let requestsDrawn = 0, carsDrawn = 0;
+
+      if (sprites.scale !== dpr) sprites = createPlaybackSprites(dpr);
+      // Draw drop-off flags first, then waiting riders, then cars on top so cars stay clearly visible.
+      // Integer pixel blits at matching DPR avoid per-car matrix transforms and resampling.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (let pass = 0; pass < 2; pass++) {
+        const wantKind = pass === 0 ? "destination" : "origin";
+        const sprite = wantKind === "destination" ? sprites.destinationSprite : sprites.originSprite;
+        const ax = Math.round((wantKind === "destination" ? 6 : 14) * dpr), ay = Math.round(34 * dpr);
+        for (let i = 0; i < requestsList.length; i++) {
+          const r = requestsList[i];
+          if (r.kind !== wantKind) continue;
+          const px = proj.x(r.lng, r.lat), py = proj.y(r.lat, r.lng);
+          if (px < -pad || px > w + pad || py < -pad || py > h + pad) continue;
+          ctx.drawImage(sprite, Math.round(px * dpr) - ax, Math.round(py * dpr) - ay);
+          requestsDrawn++;
+        }
+      }
+
+      const halfCar = Math.round(17 * dpr);
+      for (let i = 0; i < carsList.length; i++) {
+        const car = carsList[i];
+        const px = proj.x(car.lng, car.lat), py = proj.y(car.lat, car.lng);
+        if (px < -pad || px > w + pad || py < -pad || py > h + pad) continue;
+        ctx.drawImage(sprites.carSprite(car.color, car.rotation), Math.round(px * dpr) - halfCar, Math.round(py * dpr) - halfCar);
+        carsDrawn++;
+      }
+      lastDrawStats = { carsDrawn, requestsDrawn, drawMs: performance.now() - t0 };
+    }
+    handleClick(e) {
+      if (!e || !e.latLng || !onHit) return;
+      const projection = this.getProjection();
+      if (!projection) return;
+      const clickPx = projection.fromLatLngToContainerPixel(e.latLng);
+      if (!clickPx) return;
+      const proj = this.getProjector(projection);
+      const hitRadiusSq = 18 * 18;
+      // Check cars first (drawn on top), in reverse draw order.
+      let best = null, bestDist = hitRadiusSq;
+      for (let i = carsList.length - 1; i >= 0; i--) {
+        const c = carsList[i];
+        const dx = proj.x(c.lng, c.lat) - clickPx.x, dy = proj.y(c.lat, c.lng) - clickPx.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= bestDist) { bestDist = d2; best = { type: "car", item: c, now: currentNow }; }
+      }
+      if (!best) {
+        for (let i = requestsList.length - 1; i >= 0; i--) {
+          const r = requestsList[i];
+          const dx = proj.x(r.lng, r.lat) - clickPx.x;
+          const dy = (proj.y(r.lat, r.lng) - 16) - clickPx.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= bestDist) { bestDist = d2; best = { type: "request", item: r, now: currentNow }; }
+        }
+      }
+      if (best) onHit(best);
+    }
+  }
+
+  const overlay = new PlaybackOverlay();
+  overlay.setMap(map);
+  return {
+    setFrame(cars, requests, now) {
+      carsList = cars;
+      requestsList = requests;
+      currentNow = now;
+      overlay.draw();
+    },
+    stats: () => ({ ...lastDrawStats, totalCars: carsList.length, totalRequests: requestsList.length }),
+    destroy() { overlay.setMap(null); },
+  };
+}
+
+window.__rhsPlayback = {
+  pathMetrics,
+  alongPath,
+  pathHeading,
+  findCarSegment,
+  createWindowBuffer,
+  computePlaybackFrame,
+  createMercatorProjector,
+};
+
 async function playbackView(query) {
   const runKey = query.get("run") === "b" && config.compare_enabled ? "b" : "a";
   const first = await api(`/api/playback?run=${runKey}`);
@@ -742,21 +1217,46 @@ async function playbackView(query) {
   if (config.compare_enabled) { const sel = document.getElementById("pb-run"); sel.value = runKey; sel.onchange = () => navigate(`/playback?run=${sel.value}&at=${Math.round(now)}&speed=${speed}`); } // decisions are per run, so none stays selected
   const map = await makeMap(document.getElementById("playback-map"));
 
-  // Windows of timeline data keyed by their start; prefetched ahead of the playhead.
-  const windowSeconds = 900, windows = new Map();
-  const windowStart = t => start + Math.floor((t - start) / windowSeconds) * windowSeconds;
-  function fetchWindow(from) {
-    if (from > end || from < start) return Promise.resolve(null);
-    if (!windows.has(from)) windows.set(from, api(`/api/playback?run=${runKey}&from=${from}&to=${Math.min(from + windowSeconds, end)}`));
-    return windows.get(from);
-  }
-  for (const key of windows.keys()) if (Math.abs(key - windowStart(now)) > 2 * windowSeconds) windows.delete(key);
+  // Double-buffered 900-second windows: preloaded ahead of the playhead so chunk
+  // boundaries never clear markers or stall the animation loop.
+  const windowSeconds = 900;
+  const windowBuffer = createWindowBuffer({
+    start,
+    end,
+    windowSeconds,
+    loadWindow: async (from, to) => {
+      const data = await api(`/api/playback?run=${runKey}&from=${from}&to=${to}`);
+      if (data && data.requests) for (const r of data.requests) seenRequests.set(r.request_id, r);
+      return data;
+    },
+  });
   // Every request seen in a playback window, kept after its window is dropped:
   // the selected decision's request may have ended windows ago.
   const seenRequests = new Map();
-
-  const cars = new Map(), requestMarkers = new Map(), tracks = new Map(), carPoints = new Map();
+  const tracks = new Map(), lastKnownCars = new Map();
+  let lastRequests = [];
   let fitted = false;
+  let renderSeq = 0;
+
+  const layer = map ? createPlaybackLayer(map, hit => {
+    if (!infoWindow) infoWindow = new google.maps.InfoWindow();
+    if (hit.type === "car") {
+      const c = hit.item;
+      infoWindow.setContent(`<div class="info"><strong>${supplyLink(c.supply_id)}</strong><br>${escapeHTML(label(c.state))}, riders aboard ${c.riders_aboard}<br>
+        <a href="/supply/${encodeURIComponent(c.supply_id)}?at=${Math.round(hit.now)}">Supply view at ${offset(Math.round(hit.now))}</a></div>`);
+      infoWindow.setPosition({ lat: c.lat, lng: c.lng });
+      infoWindow.open({ map });
+    } else {
+      const r = hit.item.request;
+      infoWindow.setContent(`<div class="info"><strong>${tripLink(r.request_id)}</strong> (${escapeHTML(r.status)})<br>Requested ${offset(r.requested_at)}
+        ${r.pickup_at !== undefined ? `<br>Pickup ${offset(r.pickup_at)}` : ""}${r.dropoff_at !== undefined ? `<br>Dropoff ${offset(r.dropoff_at)}` : ""}
+        ${r.canceled_at !== undefined ? `<br>Canceled ${offset(r.canceled_at)}` : ""}${r.supply_id ? `<br>Car ${supplyLink(r.supply_id)}` : ""}</div>`);
+      infoWindow.setPosition({ lat: hit.item.lat, lng: hit.item.lng });
+      infoWindow.open({ map });
+    }
+  }) : null;
+  playbackCleanup = () => { clearHighlight(); layer?.destroy(); };
+  window.__rhsPlaybackStats = () => layer ? layer.stats() : null;
 
   // Highlight of the selected decision: rings with labels on the car, the pickup and
   // the dropoff it was assigned, the car's current dropoffs, and a dashed line along the plan.
@@ -785,7 +1285,7 @@ async function playbackView(query) {
   }
   function showHighlight(d) {
     clearHighlight();
-    const car = carPoints.get(d.supply_id) || d.car;
+    const car = lastKnownCars.get(d.supply_id) || d.car;
     const stops = d.current_dropoffs.map(stop => ({ lat: stop.lat, lng: stop.lng }));
     const markers = [ring(car, `Car ${d.supply_id}`, highlightColors.car), ring(d.pickup, `Pickup ${d.request_id}`, highlightColors.stop),
       ring(d.dropoff, `Dropoff ${d.request_id}`, highlightColors.stop)];
@@ -802,95 +1302,91 @@ async function playbackView(query) {
     map.fitBounds(bounds, 90);
     google.maps.event.addListenerOnce(map, "idle", () => { if (map.getZoom() > 15) map.setZoom(15); });
   }
-  async function render() {
-    const t = Math.round(now);
-    const data = await fetchWindow(windowStart(now));
-    fetchWindow(windowStart(now) + windowSeconds); // prefetch
-    for (const key of [...windows.keys()]) if (key < windowStart(now) - windowSeconds) windows.delete(key);
-    if (!data) return;
-    for (const r of data.requests) seenRequests.set(r.request_id, r);
-    // Cars and requests are read at one instant with the same half-open
-    // [start, end) rule. At the very end, read just before it, so a dropoff
-    // that ends the run shows as the ride in progress on both sides.
-    const at = now >= end ? end - 0.001 : now;
-    const byState = Object.fromEntries(playbackStates.map(s => [s, 0])), liveCars = new Set(), liveRequests = new Set();
-    let open = 0, active = 0;
-    for (const car of data.cars) {
-      const seg = car.segments.find(s => s.start_at <= at && at < s.end_at) || (now >= end ? null : car.segments.find(s => s.start_at <= now && now <= s.end_at));
-      if (!seg) continue;
-      const f = seg.end_at > seg.start_at ? Math.min(1, (now - seg.start_at) / (seg.end_at - seg.start_at)) : 0;
-      const path = seg.path || [seg.from, seg.to];
-      const [p] = alongPath(path, f);
-      if (!tracks.has(car.supply_id)) tracks.set(car.supply_id, {});
-      const stopped = path.length <= 2 && planarMeters(path[0], path[path.length - 1]) === 0;
-      const rotation = trackHeading(tracks.get(car.supply_id), p, now, path, f, stopped), color = carColor(seg.state, seg.riders_aboard);
-      byState[seg.state] = (byState[seg.state] || 0) + 1;
-      liveCars.add(car.supply_id);
-      carPoints.set(car.supply_id, p);
-      const info = () => `<div class="info"><strong>${supplyLink(car.supply_id)}</strong><br>${escapeHTML(label(seg.state))}, riders aboard ${seg.riders_aboard}<br>
-        <a href="/supply/${encodeURIComponent(car.supply_id)}?at=${Math.round(now)}">Supply view at ${offset(Math.round(now))}</a></div>`;
-      if (!map) continue;
-      const existing = cars.get(car.supply_id);
-      if (existing) { moveIcon(existing, p, color, rotation); existing.__info = info; }
-      else cars.set(car.supply_id, addIcon(map, p, "car", { color, rotation, title: car.supply_id, info, extend: false }));
-    }
-    for (const r of data.requests) {
-      const until = r.pickup_at ?? r.canceled_at ?? end;
-      let kind = null;
-      if (r.requested_at <= at && at < until) { kind = "origin"; open++; }
-      else if (r.pickup_at !== undefined && r.pickup_at <= at && at < (r.dropoff_at ?? end)) { kind = "destination"; active++; }
-      if (!kind) continue;
-      const key = `${r.request_id}:${kind}`;
-      liveRequests.add(key);
-      if (map && !requestMarkers.has(key)) {
-        const info = `<div class="info"><strong>${tripLink(r.request_id)}</strong> (${escapeHTML(r.status)})<br>Requested ${offset(r.requested_at)}
-          ${r.pickup_at !== undefined ? `<br>Pickup ${offset(r.pickup_at)}` : ""}${r.dropoff_at !== undefined ? `<br>Dropoff ${offset(r.dropoff_at)}` : ""}
-          ${r.canceled_at !== undefined ? `<br>Canceled ${offset(r.canceled_at)}` : ""}${r.supply_id ? `<br>Car ${supplyLink(r.supply_id)}` : ""}</div>`;
-        requestMarkers.set(key, addIcon(map, kind === "origin" ? r.origin : r.destination, kind, { title: r.request_id, info, extend: false }));
-      }
-    }
-    for (const id of carPoints.keys()) if (!liveCars.has(id)) carPoints.delete(id);
+
+  let lastUiSecond = null, lastDecisionKey = undefined;
+  const pbTimeEl = document.getElementById("pb-time");
+  const pbSliderEl = document.getElementById("pb-slider");
+  const pbCountersEl = document.getElementById("pb-counters");
+  const pbPrevEl = document.getElementById("pb-prev");
+  const pbNextEl = document.getElementById("pb-next");
+  const pbDecisionEl = document.getElementById("pb-decision");
+  function drawFrame(data, atNow) {
+    const frame = computePlaybackFrame({ data, now: atNow, end, tracks, lastKnownCars, lastRequests });
+    if (!frame.carried) lastRequests = frame.requestsList;
+    if (layer) layer.setFrame(frame.carsList, frame.requestsList, atNow);
     if (map) {
       const d = selected === null ? null : decisions[selected];
       // The decision stays selected once its highlight ends, so Previous and Next still step from it.
-      if (!d || now >= decisionHighlightEnd(d, seenRequests.get(d.request_id), decisions)) clearHighlight();
+      if (!d || atNow >= decisionHighlightEnd(d, seenRequests.get(d.request_id), decisions)) clearHighlight();
       else {
         if (!highlight || highlight.decision !== d) showHighlight(d);
-        const point = carPoints.get(d.supply_id);
-        if (point) setRingPosition(highlight.markers.carRing, point);
+        const point = lastKnownCars.get(d.supply_id);
+        if (point) setRingPosition(highlight.markers.carRing, { lat: point.lat, lng: point.lng });
       }
     }
-    for (const id of tracks.keys()) if (!liveCars.has(id)) tracks.delete(id);
-    for (const [id, m] of cars) if (!liveCars.has(id)) { removeIcon(m); cars.delete(id); }
-    for (const [key, m] of requestMarkers) if (!liveRequests.has(key)) { removeIcon(m); requestMarkers.delete(key); }
-    if (map && !fitted) { if (selected === null) fitActivity(map, await api(`/api/playback?run=${runKey}&from=${start}&to=${end}`)); fitted = true; } // a selected decision fits the map to itself
+    const t = Math.round(atNow);
     updateDecisionControls();
-    document.getElementById("pb-time").innerHTML = offset(t);
-    document.getElementById("pb-slider").value = t;
-    document.getElementById("pb-slider").title = timeText(t);
-    const counter = (text, hint) => `<span title="${escapeHTML(hint)}">${text}</span>`;
-    document.getElementById("pb-counters").innerHTML =
-      `Riders: ${counter(`waiting ${open}`, playbackHints.waiting)} · ${counter(`riding ${active}`, playbackHints.riding)}` +
-      ` &nbsp;|&nbsp; Cars: ` + playbackStates.map(s => counter(`<span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))} ${byState[s]}`, playbackHints[s])).join(" · ");
+    if (t !== lastUiSecond) {
+      lastUiSecond = t;
+      pbTimeEl.innerHTML = offset(t);
+      pbSliderEl.value = t;
+      pbSliderEl.title = timeText(t);
+      const counter = (text, hint) => `<span title="${escapeHTML(hint)}">${text}</span>`;
+      pbCountersEl.innerHTML =
+        `Riders: ${counter(`waiting ${frame.open}`, playbackHints.waiting)} · ${counter(`riding ${frame.active}`, playbackHints.riding)}` +
+        ` &nbsp;|&nbsp; Cars: ` + playbackStates.map(s => counter(`<span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))} ${frame.byState[s]}`, playbackHints[s])).join(" · ");
+    }
+  }
+
+  async function render() {
+    const seq = ++renderSeq;
+    const readyData = windowBuffer.getReady(now);
+    windowBuffer.prefetchAround(now, speed);
+    if (readyData) {
+      drawFrame(readyData, now);
+    } else {
+      // Keep the last frame visible while the requested window loads.
+      if (lastKnownCars.size > 0) drawFrame(null, now);
+      const loaded = await windowBuffer.ensure(now);
+      if (seq !== renderSeq || !document.getElementById("playback-map")) return;
+      if (loaded) drawFrame(loaded, now);
+    }
+    if (map && !fitted) {
+      fitted = true;
+      if (selected === null) fitActivity(map, await api(`/api/playback?run=${runKey}&from=${start}&to=${end}`));
+    }
   }
   // Previous and Next step by index while the playhead is at the selected decision's
   // time. Otherwise (nothing selected, or the playhead has moved) they go by time.
   const atSelected = () => selected !== null && Math.round(now) === decisions[selected].at;
   function previousDecision() {
     if (atSelected()) return selected - 1;
-    for (let k = decisions.length - 1; k >= 0; k--) if (decisions[k].at < now) return k;
-    return -1;
+    let lo = 0, hi = decisions.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (decisions[mid].at < now) { ans = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return ans;
   }
   function nextDecision() {
     if (atSelected()) return selected + 1 < decisions.length ? selected + 1 : -1;
     // With nothing selected, a decision exactly at the playhead is the next one (the run's first starts at its beginning).
-    return decisions.findIndex(d => selected === null ? d.at >= now : d.at > now);
+    let lo = 0, hi = decisions.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (selected === null ? decisions[mid].at >= now : decisions[mid].at > now) { ans = mid; hi = mid - 1; }
+      else lo = mid + 1;
+    }
+    return ans;
   }
   function updateDecisionControls() {
-    document.getElementById("pb-prev").disabled = previousDecision() < 0;
-    document.getElementById("pb-next").disabled = nextDecision() < 0;
+    pbPrevEl.disabled = previousDecision() < 0;
+    pbNextEl.disabled = nextDecision() < 0;
+    if (selected === lastDecisionKey) return;
+    lastDecisionKey = selected;
     const d = selected === null ? null : decisions[selected];
-    document.getElementById("pb-decision").innerHTML = !d
+    pbDecisionEl.innerHTML = !d
       ? `Decision &ndash; of ${decisions.length}: step through each car and request pairing the matcher chose`
       : `<strong>Decision ${d.index} of ${decisions.length}</strong> &middot; ${offset(d.at, "compact")} &middot; car ${supplyLink(d.supply_id)} &middot; request ${tripLink(d.request_id)}` +
         (d.reassigned_from ? ` &middot; reassigned from ${supplyLink(d.reassigned_from)}` : "") +
@@ -912,10 +1408,21 @@ async function playbackView(query) {
     playbackTimer = null;
     if (!on) { syncURL(); return; }
     let last = performance.now();
-    const tick = async ts => {
+    const tick = ts => {
       if (!document.getElementById("playback-map")) return; // navigated away
-      now = Math.min(end, now + (ts - last) / 1000 * speed); last = ts;
-      await render();
+      const dt = Math.min((ts - last) / 1000, 0.25);
+      last = ts;
+      const nextNow = Math.min(end, now + dt * speed);
+      windowBuffer.prefetchAround(nextNow, speed);
+      const readyData = windowBuffer.getReady(nextNow);
+      if (readyData) {
+        now = nextNow;
+        drawFrame(readyData, now);
+      } else {
+        // Double-buffer: keep the last known car states visible while the next window loads.
+        windowBuffer.ensure(nextNow).catch(() => {});
+        drawFrame(null, now);
+      }
       if (now >= end) { setPlaying(false); return; }
       if (playing) playbackTimer = requestAnimationFrame(tick);
     };
@@ -941,7 +1448,6 @@ async function playbackView(query) {
   highlightSpeed();
   await render();
 }
-
 async function decisionsView() {
   app.innerHTML = `<h1>Matching decisions</h1><p>TBD. This view is reserved for a later spec (docs/tooling_spec.md section 5).</p>`;
 }
@@ -951,6 +1457,7 @@ async function route() {
   const url = new URL(location.href);
   const parts = url.pathname.slice(base.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (playbackTimer) { cancelAnimationFrame(playbackTimer); playbackTimer = null; }
+  if (playbackCleanup) { playbackCleanup(); playbackCleanup = null; }
   app.innerHTML = "Loading…";
   try {
     if (parts.length === 0) await dashboardView();
