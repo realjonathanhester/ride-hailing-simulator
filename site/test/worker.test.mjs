@@ -49,3 +49,14 @@ test("other routes remain outside this Worker", async () => {
   }
   assert.equal((await get("/ride-hailing-simulator/matching-comparison/", { method: "POST" })).status, 405);
 });
+
+test("perfect-foresight playback route beside 64 requests per minute", async () => {
+  const base = "/ride-hailing-simulator/64-requests-per-minute-perfect-foresight";
+  assert.equal((await get(base)).status, 301);
+  for (const view of ["/", "/playback", "/trips", "/supply"]) {
+    const response = await get(base + view);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), base + "/index.html");
+  }
+  assert.equal((await get("/ride-hailing-simulator/64-requests-per-minute-other/playback")).status, 404);
+});

@@ -125,6 +125,22 @@
         "run_summary.csv": "eb463baea7c166d8336de8915f554983d9b109cfdd98afb027c6b25166670877",
         "run_metadata.csv": "aee82d9a13eb3a6c632730c77933cc80dcfcdf01306ecfa4fb471eaa67230cda"
       }
+    },
+    {
+      "requests_per_minute": 64,
+      "slug": "64-requests-per-minute-perfect-foresight",
+      "label": "Perfect foresight (optimal solver)",
+      "beside": "64-requests-per-minute",
+      "published": true,
+      "fleet_size": 1532,
+      "run_directory": "/workspace/perfect_foresight_playback_data/output_full",
+      "sha256": {
+        "trips.csv": "55faa57398e30c6a4936ef4129d824ea5d4a0554f979067a15d828ab23f45c05",
+        "supply_event_log.csv": "e9d204f859e7d2d384b2c8f32a133feefcf97761c130eac3148586c1ea35fb90",
+        "supply_summary.csv": "3985f09377bed56bd840c28652e35a31f239e36f48a695bd8c2a3b145a3d575f",
+        "run_summary.csv": "87d6be314e62ec89289d746658541f562d42088bf6e2552230ecdcd6b3eb55e6",
+        "run_metadata.csv": "358ae96f4b404604a6e6eeb6d66e9d6b3ab04be2e900520873e18eac89af1293"
+      }
     }
   ]
 }

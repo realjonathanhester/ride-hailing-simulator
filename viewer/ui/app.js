@@ -288,6 +288,30 @@ function alongPath(points, f) {
   const a = points[0], b = points[points.length - 1];
   return [{ lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f }, a, b];
 }
+// The point reached after fraction f of a path's road time, using the road
+// time of each edge (path_seconds), and the piece it lies on.
+function alongPathByTime(points, seconds, f) {
+  if (!points || points.length < 2 || !seconds || seconds.length !== points.length - 1) return alongPath(points, f);
+  let total = 0;
+  for (const v of seconds) total += v;
+  if (!(total > 0)) return alongPath(points, f);
+  const target = Math.max(0, Math.min(1, f)) * total;
+  let before = 0;
+  for (let i = 0; i < seconds.length; i++) {
+    if (target <= before + seconds[i] || i === seconds.length - 1) {
+      const a = points[i], b = points[i + 1];
+      const g = seconds[i] > 0 ? Math.min(1, Math.max(0, (target - before) / seconds[i])) : (target <= before ? 0 : 1);
+      return [{ lat: a.lat + (b.lat - a.lat) * g, lng: a.lng + (b.lng - a.lng) * g }, a, b];
+    }
+    before += seconds[i];
+  }
+  return [points[points.length - 1], points[points.length - 2], points[points.length - 1]];
+}
+function pointAlongSegment(seg, f) {
+  const path = seg.path || [seg.from, seg.to];
+  return seg.path && seg.path_seconds ? alongPathByTime(path, seg.path_seconds, f) : alongPath(path, f);
+}
+
 // Heading in degrees clockwise from north. Null if from and to are the same point.
 function heading(from, to) {
   if (!from || !to || planarMeters(from, to) < 1e-3) return null;
@@ -847,7 +871,7 @@ function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastReque
       if (seg && seg.start_at <= now && now <= seg.end_at) {
         const f = seg.end_at > seg.start_at ? Math.min(1, Math.max(0, (now - seg.start_at) / (seg.end_at - seg.start_at))) : 0;
         const path = seg.path || [seg.from, seg.to];
-        const [p] = alongPath(path, f);
+        const [p] = pointAlongSegment(seg, f);
         lat = p.lat; lng = p.lng;
         if (!tracks.has(entry.supply_id)) tracks.set(entry.supply_id, {});
         const stopped = path.length <= 2 && planarMeters(path[0], path[path.length - 1]) === 0;
@@ -871,7 +895,7 @@ function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastReque
     if (!seg) continue;
     const f = seg.end_at > seg.start_at ? Math.min(1, Math.max(0, (now - seg.start_at) / (seg.end_at - seg.start_at))) : 0;
     const path = seg.path || [seg.from, seg.to];
-    const [p] = alongPath(path, f);
+    const [p] = pointAlongSegment(seg, f);
     if (!tracks.has(car.supply_id)) tracks.set(car.supply_id, {});
     const stopped = path.length <= 2 && planarMeters(path[0], path[path.length - 1]) === 0;
     const rotation = trackHeading(tracks.get(car.supply_id), p, now, path, f, stopped);
@@ -1175,6 +1199,7 @@ function createPlaybackLayer(map, onHit) {
 window.__rhsPlayback = {
   pathMetrics,
   alongPath,
+  alongPathByTime,
   pathHeading,
   findCarSegment,
   createWindowBuffer,

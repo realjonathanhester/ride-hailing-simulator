@@ -42,6 +42,18 @@ type level struct {
 	// RunDirectory is the run's output directory, relative to -runs-root unless absolute.
 	RunDirectory string            `json:"run_directory,omitempty"`
 	SHA256       map[string]string `json:"sha256,omitempty"`
+	// Label, when set, names the run on the index page and in its page title
+	// instead of "<requests_per_minute> requests per minute".
+	Label string `json:"label,omitempty"`
+	// Beside, when set, is the slug of the level this run is listed next to.
+	Beside string `json:"beside,omitempty"`
+}
+
+func (l level) name() string {
+	if l.Label != "" {
+		return l.Label
+	}
+	return fmt.Sprintf("%d requests per minute", l.RequestsPerMinute)
 }
 
 type manifest struct {
@@ -100,15 +112,42 @@ func export(site, runsRoot, out string) error {
 		return err
 	}
 
-	var rows strings.Builder
+	besideRuns = map[string][]level{}
 	for _, l := range m.Levels {
+		if l.Beside != "" && l.Published {
+			besideRuns[l.Beside] = append(besideRuns[l.Beside], l)
+		}
+	}
+
+	var rows strings.Builder
+	row := func(l level) {
 		if !l.Published {
 			fmt.Fprintf(&rows, "<tr><td>%d</td><td>-</td><td>not yet published</td></tr>\n", l.RequestsPerMinute)
-			continue
+			return
 		}
 		base := "/" + root + "/" + l.Slug
-		fmt.Fprintf(&rows, `<tr><td><a href="%[1]s/">%[2]d</a></td><td>%[3]d</td><td><a href="%[1]s/">Dashboard</a> · <a href="%[1]s/playback">Playback</a> · <a href="%[1]s/trips">Trips</a> · <a href="%[1]s/supply">Supply</a></td></tr>`+"\n",
-			html.EscapeString(base), l.RequestsPerMinute, l.FleetSize)
+		first := strconv.Itoa(l.RequestsPerMinute)
+		if l.Label != "" {
+			first = html.EscapeString(l.Label)
+		}
+		fmt.Fprintf(&rows, `<tr><td><a href="%[1]s/">%[2]s</a></td><td>%[3]d</td><td><a href="%[1]s/">Dashboard</a> · <a href="%[1]s/playback">Playback</a> · <a href="%[1]s/trips">Trips</a> · <a href="%[1]s/supply">Supply</a></td></tr>`+"\n",
+			html.EscapeString(base), first, l.FleetSize)
+	}
+	for _, l := range m.Levels {
+		if l.Beside != "" {
+			continue
+		}
+		row(l)
+		for _, other := range m.Levels {
+			if other.Beside == l.Slug {
+				row(other)
+			}
+		}
+	}
+	for _, l := range m.Levels {
+		if !l.Published {
+			continue
+		}
 		page, err := levelPage(string(shell), l)
 		if err != nil {
 			return err
@@ -139,9 +178,12 @@ func export(site, runsRoot, out string) error {
 }
 
 // levelPage turns the viewer's index.html into the page for one demand level.
+// besideRuns maps a level slug to the runs listed next to it in the manifest.
+var besideRuns = map[string][]level{}
+
 func levelPage(shell string, l level) (string, error) {
 	base := "/" + root + "/" + l.Slug
-	name := fmt.Sprintf("%d requests per minute", l.RequestsPerMinute)
+	name := l.name()
 	replacements := [][2]string{
 		{"<title>ride-hailing-simulator viewer</title>", "<title>" + name + " · ride-hailing simulator</title>"},
 		{`href="/static/style.css"`, `href="/` + root + `/static/style.css"`},
@@ -158,6 +200,24 @@ func levelPage(shell string, l level) (string, error) {
 			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", r[0])
 		}
 		shell = strings.Replace(shell, r[0], r[1], 1)
+	}
+	if l.Beside != "" {
+		const marker = "<span id=\"tz-label\">"
+		if strings.Count(shell, marker) != 1 {
+			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", marker)
+		}
+		beside := "/" + root + "/" + l.Beside
+		shell = strings.Replace(shell, marker, "<a href='"+beside+"/playback'>"+fmt.Sprintf("%d requests per minute", l.RequestsPerMinute)+" matcher playback</a> "+marker, 1)
+	} else if l.RequestsPerMinute == 64 && l.Label == "" {
+		const marker = "<span id=\"tz-label\">"
+		if strings.Count(shell, marker) != 1 {
+			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", marker)
+		}
+		link := ""
+		for _, other := range besideRuns[l.Slug] {
+			link += "<a href='/" + root + "/" + other.Slug + "/playback'>" + html.EscapeString(other.name()) + " playback</a> "
+		}
+		shell = strings.Replace(shell, marker, link+marker, 1)
 	}
 	if l.RequestsPerMinute == 64 {
 		const marker = "<span id=\"tz-label\">"

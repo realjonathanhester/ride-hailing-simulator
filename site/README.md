@@ -26,6 +26,39 @@ The runs are the replicate 0 runs at K* (the smallest probed fleet meeting the s
 summarised in `reports/insights_data/density_ladder_osrm_rates/`. Their raw outputs are **not in git**; today they are only under
 `/workspace/rate_ladder_plan/ladder_run/cells` on the machine that ran them. Keep that directory, or a copy of the `k_<fleet>/output` folders the manifest names, or the site cannot be rebuilt.
 
+## Perfect-foresight playback
+
+`/ride-hailing-simulator/64-requests-per-minute-perfect-foresight/` is the same viewer for the replay-verified
+perfect-foresight schedule at 64 requests per minute: 1,532 shifts, replicate 0, 7,571 of 7,680 requests served, p90 wait 463 s.
+It is the incumbent schedule of the bounded solve, not a proven optimum (gap 109). The index lists it on the row after the
+64 requests per minute matcher run, and each of the two pages links to the other's playback.
+
+The solver writes only the trips each shift serves, in order (`solution_b.json`), with pickup times and waits
+(`solution_b_assignments.csv`). `site/perfectforesight` replays those chains with the solver's own replay and saved
+travel times, checks the replay against the assignments, and writes the five viewer tables. Each car leaves for its next pickup
+as soon as it is free, drives the OSRM route there, waits if it arrives before the request, dwells 30 s, drives the trip and
+dwells 15 s after the dropoff, as in the solver's model. Every leg is one `position` row with the road geometry in
+`driven_polyline` and, in a new optional column `driven_edge_seconds`, the road time of each edge from OSRM
+`/route` `annotations=duration,distance`, scaled to the leg's table duration. Playback reads that column into
+`path_seconds` and places the car along the leg by road time, as the simulator does since the replanning fix. Runs without
+the column are placed as before. The 109 requests the schedule does not serve have status `unserved` and no pickup; their
+origins and destinations are listed in the plan of the first car's online row, so playback shows them waiting from their request
+time to the end of the run.
+
+```sh
+go run ./site/perfectforesight \
+  -requests /workspace/rate_ladder_plan/ladder_run/ladder/multiple_7.68_replicate_0/requests.csv \
+  -supply /workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/multiple_7.68_replicate_0/k_1532/supply_ramped.csv \
+  -settings /workspace/rate_ladder_plan/ladder_run/cells/rate_64_replicate_0/osrm_settings.toml \
+  -travel /workspace/optimal_solver_64/travel_times.bin \
+  -solution /workspace/optimal_solver_64_rerun_stabilized/results/solution_b.json \
+  -assignments /workspace/optimal_solver_64_rerun_stabilized/results/solution_b_assignments.csv \
+  -osrm-cache <private copy of the OSRM cache> -dataset-metadata /workspace/osrm-runtime/work/metadata.json \
+  -output <directory named by run_directory in manifest.json>
+```
+
+The manifest entry records the SHA-256 of the generated tables. The largest playback file of this run is about 18.0 MB.
+
 ## Matching comparison
 
 `/ride-hailing-simulator/matching-comparison/` is linked from the index and from every view of the 64 requests per minute level.
