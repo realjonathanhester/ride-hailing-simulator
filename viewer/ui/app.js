@@ -209,6 +209,11 @@ const icons = {
     <path d="M16.5 14.5 22 6.5" stroke="#1e66d0" stroke-width="3" stroke-linecap="round"/>
     <circle cx="22.6" cy="5.4" r="2" fill="#f2c9a0" stroke="#1e66d0" stroke-width="1"/>
     <path d="M7.5 14.5 4.5 21" stroke="#1e66d0" stroke-width="3" stroke-linecap="round"/></svg>`,
+  unserved: () => `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36">
+    <ellipse cx="14" cy="34" rx="5" ry="1.4" fill="#000" opacity=".25"/>
+    <path d="M14 18v15" stroke="#b00020" stroke-width="3"/>
+    <path d="M14 2 26 14 14 26 2 14Z" fill="#b00020" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="m10 10 8 8m0-8-8 8" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>`,
   destination: () => `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36">
     <ellipse cx="6" cy="34" rx="5" ry="1.4" fill="#000" opacity=".25"/>
     <rect x="4.5" y="2" width="2.6" height="32" rx="1" fill="#333"/>
@@ -227,7 +232,7 @@ const icons = {
     <rect x="4" y="2.8" width="4" height="2" rx="1" fill="#fff6b0"/><rect x="14" y="2.8" width="4" height="2" rx="1" fill="#fff6b0"/>
     <rect x="4.5" y="29.4" width="3.5" height="1.6" rx=".8" fill="#ff5a5a"/><rect x="14" y="29.4" width="3.5" height="1.6" rx=".8" fill="#ff5a5a"/></svg>`,
 };
-const iconAnchors = { origin: [14, 34], destination: [6, 34], current_dropoff: [14, 34], car: [11, 17] };
+const iconAnchors = { origin: [14, 34], unserved: [14, 34], destination: [6, 34], current_dropoff: [14, 34], car: [11, 17] };
 const svgURL = svg => "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg);
 function carColor(state, riders) { return state === "on_trip" && riders >= 2 ? "#17602f" : stateColors[state] || "#444"; }
 // Equirectangular meters, used to ignore tiny polyline jogs when pointing the car.
@@ -537,6 +542,7 @@ async function dashboardView() {
     <div class="kpis">
       ${kpi("Completed", `${req.completed.toLocaleString("en-US")}${pct(req.completed, req.total)}`, `Completed of ${req.total} requests`)}
       ${kpi("Canceled", `${req.canceled.toLocaleString("en-US")}${pct(req.canceled, req.total)}`, `Canceled of ${req.total} requests`)}
+      ${config && config.unserved_requests ? kpi("Unserved", `${config.unserved_requests.toLocaleString("en-US")}${pct(config.unserved_requests, req.total)}`, `Unserved of ${req.total} requests`) : ""}
       ${kpi("Median wait", metricValue("wait_seconds_median", m.wait_seconds_median), "Median request-to-pickup time of picked-up riders")}
       ${kpi("P90 wait", metricValue("wait_seconds_p90", m.wait_seconds_p90), "90th percentile request-to-pickup time")}
       ${kpi("Fleet utilization", metricValue("on_trip_time_share", m.on_trip_time_share), "Share of online car time with a rider aboard")}
@@ -745,6 +751,7 @@ function playbackLegend() {
   return playbackStates.map(s => `<span title="${escapeHTML(playbackHints[s])}"><span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))}</span>`).join(" ") +
     ` <span title="${escapeHTML(playbackHints.on_trip)}"><span class="swatch" style="background:${carColor("on_trip", 2)}"></span>Pooled</span>` +
     ` · <span title="A waiting rider's pickup point">${icon(icons.origin())} Pickup</span> <span title="Where a rider aboard is going">${icon(icons.destination())} Drop-off</span>` +
+    (config && config.unserved_requests ? ` <span id="pb-unserved-legend" title="Riders the schedule never serves, over the whole run">${icon(icons.unserved())} Unserved ${config.unserved_requests.toLocaleString("en-US")} in this run</span>` : "") +
     ` · <span title="Shown with Previous and Next decision: the car given the request, and the pickup and dropoff it was assigned">Selected decision: <span class="swatch ring" style="border-color:${highlightColors.car}"></span>car <span class="swatch ring" style="border-color:${highlightColors.stop}"></span>pickup and dropoff,` +
     ` ${icon(icons.current_dropoff())} the dropoff the car is heading to first (driver assignment queueing)</span>`;
 }
@@ -862,7 +869,7 @@ function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastReque
   const byState = Object.fromEntries(playbackStates.map(s => [s, 0]));
   const carsList = [];
   const requestsList = [];
-  let open = 0, active = 0;
+  let open = 0, active = 0, unserved = 0;
 
   if (!data) {
     for (const entry of lastKnownCars.values()) {
@@ -883,10 +890,11 @@ function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastReque
     }
     for (const req of lastRequests) {
       if (req.kind === "origin") open++;
+      else if (req.kind === "unserved") unserved++;
       else active++;
       requestsList.push(req);
     }
-    return { carsList, requestsList, byState, open, active, carried: true };
+    return { carsList, requestsList, byState, open, active, unserved, carried: true };
   }
 
   const liveCars = new Set();
@@ -912,13 +920,16 @@ function computePlaybackFrame({ data, now, end, tracks, lastKnownCars, lastReque
   for (const r of data.requests) {
     const until = r.pickup_at ?? r.canceled_at ?? end;
     let kind = null;
-    if (r.requested_at <= at && at < until) { kind = "origin"; open++; }
+    if (r.requested_at <= at && at < until) {
+      if (r.status === "unserved") { kind = "unserved"; unserved++; }
+      else { kind = "origin"; open++; }
+    }
     else if (r.pickup_at !== undefined && r.pickup_at <= at && at < (r.dropoff_at ?? end)) { kind = "destination"; active++; }
     if (!kind) continue;
-    const pt = kind === "origin" ? r.origin : r.destination;
+    const pt = kind === "destination" ? r.destination : r.origin;
     requestsList.push({ key: `${r.request_id}:${kind}`, kind, lat: pt.lat, lng: pt.lng, request: r });
   }
-  return { carsList, requestsList, byState, open, active, carried: false };
+  return { carsList, requestsList, byState, open, active, unserved, carried: false };
 }
 
 // Synchronous offscreen Canvas 2D sprite cache matching icons.car, icons.origin, and icons.destination.
@@ -1042,7 +1053,22 @@ function createPlaybackSprites(dpr) {
     return c;
   })();
 
-  return { scale, carSprite, originSprite, destinationSprite };
+  // Unserved rider: red diamond with a cross, 28x36, anchor (14, 34)
+  const unservedSprite = (() => {
+    const { c, ctx } = makeCanvas(28, 36);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath(); ctx.ellipse(14, 34, 5, 1.4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#b00020"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(14, 18); ctx.lineTo(14, 33); ctx.stroke();
+    ctx.fillStyle = "#b00020"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(14, 2); ctx.lineTo(26, 14); ctx.lineTo(14, 26); ctx.lineTo(2, 14); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(10, 10); ctx.lineTo(18, 18); ctx.moveTo(18, 10); ctx.lineTo(10, 18); ctx.stroke();
+    return c;
+  })();
+
+  return { scale, carSprite, originSprite, destinationSprite, unservedSprite };
 }
 
 function createPlaybackLayer(map, onHit) {
@@ -1129,9 +1155,9 @@ function createPlaybackLayer(map, onHit) {
       // Draw drop-off flags first, then waiting riders, then cars on top so cars stay clearly visible.
       // Integer pixel blits at matching DPR avoid per-car matrix transforms and resampling.
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      for (let pass = 0; pass < 2; pass++) {
-        const wantKind = pass === 0 ? "destination" : "origin";
-        const sprite = wantKind === "destination" ? sprites.destinationSprite : sprites.originSprite;
+      for (let pass = 0; pass < 3; pass++) {
+        const wantKind = pass === 0 ? "destination" : pass === 1 ? "origin" : "unserved";
+        const sprite = pass === 0 ? sprites.destinationSprite : pass === 1 ? sprites.originSprite : sprites.unservedSprite;
         const ax = Math.round((wantKind === "destination" ? 6 : 14) * dpr), ay = Math.round(34 * dpr);
         for (let i = 0; i < requestsList.length; i++) {
           const r = requestsList[i];
@@ -1359,6 +1385,7 @@ async function playbackView(query) {
       const counter = (text, hint) => `<span title="${escapeHTML(hint)}">${text}</span>`;
       pbCountersEl.innerHTML =
         `Riders: ${counter(`waiting ${frame.open}`, playbackHints.waiting)} · ${counter(`riding ${frame.active}`, playbackHints.riding)}` +
+        (config.unserved_requests ? ` · ${counter(`unserved ${frame.unserved}`, "Riders requested by now whom the schedule never serves")}` : "") +
         ` &nbsp;|&nbsp; Cars: ` + playbackStates.map(s => counter(`<span class="swatch" style="background:${stateColors[s]}"></span>${escapeHTML(label(s))} ${frame.byState[s]}`, playbackHints[s])).join(" · ");
     }
   }

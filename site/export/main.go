@@ -45,6 +45,8 @@ type level struct {
 	// Label, when set, names the run on the index page and in its page title
 	// instead of "<requests_per_minute> requests per minute".
 	Label string `json:"label,omitempty"`
+	// Note, when set, is one line shown above every view of the run.
+	Note string `json:"note,omitempty"`
 	// Beside, when set, is the slug of the level this run is listed next to.
 	Beside string `json:"beside,omitempty"`
 }
@@ -226,6 +228,13 @@ func levelPage(shell string, l level) (string, error) {
 		}
 		link := "<a href=\"" + "/" + root + "/" + comparisonSlug + "/\">Matching comparison</a> " + marker
 		shell = strings.Replace(shell, marker, link, 1)
+	}
+	if l.Note != "" {
+		const marker = "</nav>"
+		if strings.Count(shell, marker) != 1 {
+			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", marker)
+		}
+		shell = strings.Replace(shell, marker, marker+"\n"+"<p class='run-note'>"+html.EscapeString(l.Note)+"</p>", 1)
 	}
 	return shell, nil
 }

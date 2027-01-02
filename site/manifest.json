@@ -129,7 +129,8 @@
     {
       "requests_per_minute": 64,
       "slug": "64-requests-per-minute-perfect-foresight",
-      "label": "Perfect foresight (optimal solver)",
+      "label": "Perfect foresight (feasible offline schedule, 64 req/min)",
+      "note": "This is the solver's best feasible schedule, not a proven optimum.",
       "beside": "64-requests-per-minute",
       "published": true,
       "fleet_size": 1532,

@@ -132,13 +132,23 @@ func (s *Server) compareLabel() string {
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	config := map[string]any{
 		"google_maps_api_key": s.config.GoogleMapsAPIKey, "google_maps_map_id": s.config.GoogleMapsMapID,
 		"maps_enabled": s.config.GoogleMapsAPIKey != "", "compare_enabled": s.config.Compare != nil,
 		"simulation_start_at": s.config.Run.startAt(), "page_size": DefaultPageSize,
 		"timezone": s.config.Timezone, "timezone_source": timezoneSource(s.config),
 		"label_a": s.config.Run.Label, "label_b": s.compareLabel(),
-	})
+	}
+	unserved := 0
+	for _, trip := range s.config.Run.Trips {
+		if trip["status"] == "unserved" {
+			unserved++
+		}
+	}
+	if unserved > 0 {
+		config["unserved_requests"] = unserved
+	}
+	writeJSON(w, http.StatusOK, config)
 }
 
 // run picks run=a (default) or run=b.

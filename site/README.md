@@ -30,7 +30,7 @@ summarised in `reports/insights_data/density_ladder_osrm_rates/`. Their raw outp
 
 `/ride-hailing-simulator/64-requests-per-minute-perfect-foresight/` is the same viewer for the replay-verified
 perfect-foresight schedule at 64 requests per minute: 1,532 shifts, replicate 0, 7,571 of 7,680 requests served, p90 wait 463 s.
-It is the incumbent schedule of the bounded solve, not a proven optimum (gap 109). The index lists it on the row after the
+It is the incumbent schedule of the bounded solve, not a proven optimum (gap 109). The run is labeled "Perfect foresight (feasible offline schedule, 64 req/min)". Every view of it says that this is the solver's best feasible schedule, not a proven optimum. The index lists it on the row after the
 64 requests per minute matcher run, and each of the two pages links to the other's playback.
 
 The solver writes only the trips each shift serves, in order (`solution_b.json`), with pickup times and waits
@@ -43,7 +43,7 @@ dwells 15 s after the dropoff, as in the solver's model. Every leg is one `posit
 `path_seconds` and places the car along the leg by road time, as the simulator does since the replanning fix. Runs without
 the column are placed as before. The 109 requests the schedule does not serve have status `unserved` and no pickup; their
 origins and destinations are listed in the plan of the first car's online row, so playback shows them waiting from their request
-time to the end of the run.
+time to the end of the run, drawn as red diamonds with a cross. The playback counters, the legend and the dashboard show how many are unserved.
 
 ```sh
 go run ./site/perfectforesight \
