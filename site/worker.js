@@ -2,7 +2,7 @@
 // Everything is a static asset written by site/export. The Worker only maps
 // paths to files and can add a restricted Google Maps browser key.
 const root = "/ride-hailing-simulator";
-const levelPath = /^\/(\d+-requests?-per-minute)(\/.*)?$/;
+const levelPath = /^\/(\d+-requests?-per-minute(?:-perfect-foresight)?)(\/.*)?$/;
 
 export default {
   async fetch(request, env) {

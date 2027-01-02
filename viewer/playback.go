@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"encoding/json"
 	"sort"
 
 	"github.com/realjonathanhester/ride-hailing-simulator/model"
@@ -25,6 +26,10 @@ type CarSegment struct {
 	// driven_polyline), set only when it has bends; playback moves the car
 	// along it. Absent means a straight line.
 	Path []model.Location `json:"path,omitempty"`
+	// PathSeconds, when set, is the road time of each edge of Path, one entry
+	// per edge (len(Path)-1), from the next row's driven_edge_seconds column.
+	// Playback then places the car along Path by road time, not by distance.
+	PathSeconds []float64 `json:"path_seconds,omitempty"`
 }
 
 // PlaybackCar is one car's segments in a playback window.
@@ -58,6 +63,29 @@ type Playback struct {
 	Requests          []PlaybackRequest `json:"requests"`
 }
 
+// edgeSeconds parses a driven_edge_seconds cell: a JSON array with one road
+// time per edge of the row's driven_polyline. Nil when absent or mismatched.
+func edgeSeconds(cell string, edges int) []float64 {
+	if cell == "" {
+		return nil
+	}
+	var seconds []float64
+	if err := json.Unmarshal([]byte(cell), &seconds); err != nil || len(seconds) != edges {
+		return nil
+	}
+	total := 0.0
+	for _, v := range seconds {
+		if v < 0 {
+			return nil
+		}
+		total += v
+	}
+	if total <= 0 {
+		return nil
+	}
+	return seconds
+}
+
 func optionalInteger(row Row, field string) *int64 {
 	if v, ok := integer(row, field); ok {
 		return &v
@@ -88,6 +116,7 @@ func (r *Run) playbackIndex() *playbackIndex {
 				var end int64
 				var there *model.Location
 				var path []model.Location
+				var pathSeconds []float64
 				if k+1 < len(rows) {
 					next := r.Events[rows[k+1]]
 					end, _ = integer(next, "at")
@@ -95,6 +124,7 @@ func (r *Run) playbackIndex() *playbackIndex {
 					if points := polyline.Decode(next["driven_polyline"]); len(points) > 2 && there != nil && here != nil {
 						// Exact endpoints, encoded (1e-5) bends in between.
 						path = append(append([]model.Location{*here}, points[1:len(points)-1]...), *there)
+						pathSeconds = edgeSeconds(next["driven_edge_seconds"], len(points)-1)
 					}
 				} else if event["state_after"] != "offline" {
 					end, there = r.endAt(), here
@@ -108,7 +138,7 @@ func (r *Run) playbackIndex() *playbackIndex {
 				if here == nil || there == nil || end <= start {
 					continue
 				}
-				car.Segments = append(car.Segments, CarSegment{StartAt: start, EndAt: end, From: *here, To: *there, State: event["state_after"], RidersAboard: aboard, Path: path})
+				car.Segments = append(car.Segments, CarSegment{StartAt: start, EndAt: end, From: *here, To: *there, State: event["state_after"], RidersAboard: aboard, Path: path, PathSeconds: pathSeconds})
 			}
 			index.cars = append(index.cars, car)
 		}

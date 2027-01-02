@@ -1,5 +1,12 @@
 body { font-family: system-ui, sans-serif; margin: 0; color: #222; }
-#topbar { display: flex; gap: 1.2rem; align-items: center; padding: .6rem 1rem; background: #1f2933; color: #fff; }
+#topbar { display: flex; gap: .4rem; align-items: center; padding: .6rem .8rem; background: #1f2933; color: #fff; font-size: .875rem; }
+#topbar > * { white-space: nowrap; flex-shrink: 0; }
+#topbar > #tz-label { margin-left: auto; }
+.run-note { margin: .7rem 1.5rem 0; }
+@media (max-width: 1000px) {
+  #topbar { flex-wrap: wrap; }
+  #topbar > * { white-space: normal; flex-shrink: 1; }
+}
 #topbar a { color: #cde; text-decoration: none; }
 #topbar a.disabled { opacity: .4; pointer-events: none; }
 main { padding: 1rem 1.5rem; max-width: 1400px; }
