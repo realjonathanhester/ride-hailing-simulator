@@ -72,6 +72,11 @@ func export(site, runsRoot, out string) error {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return fmt.Errorf("manifest.json: %w", err)
 	}
+	// Read and verify the comparison before replacing any existing export.
+	comparison, err := loadComparison(site, m.Levels)
+	if err != nil {
+		return fmt.Errorf("matching comparison: %w", err)
+	}
 	target := filepath.Join(out, root)
 	if err := os.RemoveAll(target); err != nil {
 		return err
@@ -127,6 +132,9 @@ func export(site, runsRoot, out string) error {
 	if err := write(filepath.Join(target, "index.html"), []byte(strings.Replace(string(index), "<!-- levels -->\n", rows.String(), 1))); err != nil {
 		return err
 	}
+	if err := exportComparison(site, target, comparison); err != nil {
+		return err
+	}
 	return report(out)
 }
 
@@ -150,6 +158,14 @@ func levelPage(shell string, l level) (string, error) {
 			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", r[0])
 		}
 		shell = strings.Replace(shell, r[0], r[1], 1)
+	}
+	if l.RequestsPerMinute == 64 {
+		const marker = "<span id=\"tz-label\">"
+		if strings.Count(shell, marker) != 1 {
+			return "", fmt.Errorf("viewer/ui/index.html no longer has exactly one %q", marker)
+		}
+		link := "<a href=\"" + "/" + root + "/" + comparisonSlug + "/\">Matching comparison</a> " + marker
+		shell = strings.Replace(shell, marker, link, 1)
 	}
 	return shell, nil
 }

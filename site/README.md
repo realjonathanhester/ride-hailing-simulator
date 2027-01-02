@@ -9,12 +9,13 @@ top-level folder because it is a deployment of the viewer, not part of the Go pa
 | `/` | Index |
 | `/<level>/` | Dashboard |
 | `/<level>/playback`, `/<level>/trips`, `/<level>/supply` | Playback, trips and cars |
+| `/matching-comparison/` | Three-way matching comparison at 64 requests per minute |
 
 `<level>` is `1-request-per-minute`, then `2-requests-per-minute` and so on for 4, 8, 16, 32, 64, 128 and 256.
 
 ## What is committed and what is not
 
-Committed: `worker.js`, `wrangler.toml`, `web/` (index page and `hosted.js`), `export/`, `test/` and `manifest.json`.
+Committed: `worker.js`, `wrangler.toml`, `web/` (index page, matching comparison template and `hosted.js`), `export/`, `test/`, `manifest.json` and `matching_comparison.json`.
 
 Not committed: `dist/`, about 1,660 files and 2.5 GB. `export/` writes it from the run output directories named in
 `manifest.json`, and `wrangler deploy` uploads it as Worker assets. The export takes the UI from `viewer/ui` and every response from
@@ -24,6 +25,22 @@ any output file is over the 25 MiB asset limit. No R2 bucket is needed.
 The runs are the replicate 0 runs at K* (the smallest probed fleet meeting the service bar) of the road-routed (OSRM) rate ladder
 summarised in `reports/insights_data/density_ladder_osrm_rates/`. Their raw outputs are **not in git**; today they are only under
 `/workspace/rate_ladder_plan/ladder_run/cells` on the machine that ran them. Keep that directory, or a copy of the `k_<fleet>/output` folders the manifest names, or the site cannot be rebuilt.
+
+## Matching comparison
+
+`/ride-hailing-simulator/matching-comparison/` is linked from the index and from every view of the 64 requests per minute level.
+The export computes it from the absolute paths in `matching_comparison.json`, checking each source file's SHA-256 before replacing
+the previous export. Keep copies of those files, or update the paths when moving them.
+
+All three configurations use the same 1,532 shifts and 7,680 requests at 64 requests per minute, replicate 0, with OSRM:
+the naive matcher with driver assignment queueing, the matcher with all improvements, and the replay-verified perfect-foresight
+schedule. This is report section 6.1 and Table 5. The existing 64 requests per minute viewer uses a different fleet (1,703 shifts).
+
+The perfect-foresight assignments contain only the request, the car, the pickup time and the wait, and its metrics are fleet-wide
+totals. They do not contain the assignment times, dropoff times, per-car time and distance totals, or supply events that the
+viewer's Trips, Supply and Playback views need, so this page shows the aggregate comparison only.
+
+Worker routing tests: `node --test site/test/worker.test.mjs`.
 
 ## Differences from `rhs view`
 

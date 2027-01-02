@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matching comparison at 64 requests per minute · ride-hailing simulator</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 62rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
+  table { border-collapse: collapse; width: 100%; min-width: 36rem; }
+  th, td { border-bottom: 1px solid #ddd; padding: .55rem .6rem; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { vertical-align: bottom; }
+  .table-scroll { overflow-x: auto; }
+  .note { background: #f3f6fa; border-left: 4px solid #315e8c; padding: .1rem 1rem; }
+  .muted, figcaption, .definitions { color: #555; font-size: .9rem; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; }
+  figure { margin: 0; border: 1px solid #ddd; border-radius: 6px; padding: .8rem 1rem; }
+  h3 { font-size: 1rem; margin: 0 0 .6rem; }
+  .bar-label { display: flex; justify-content: space-between; gap: .5rem; font-size: .85rem; }
+  .bar-label strong { white-space: nowrap; }
+  .track { background: #eee; height: .65rem; border-radius: 3px; margin: .15rem 0 .6rem; }
+  .bar { display: block; height: 100%; border-radius: 3px; background: #47769f; }
+  .bar-2 { background: #397b68; }
+  .bar-3 { background: #8057a0; }
+</style>
+</head>
+<body>
+<nav>
+  <a href="/ride-hailing-simulator/">All densities</a>
+  <a href="/ride-hailing-simulator/64-requests-per-minute/">64 requests per minute dashboard</a>
+</nav>
+<h1>How much does matching technology matter?</h1>
+<p>Three matching configurations at 64 requests per minute, on the same {{comma .Shifts}} car shifts and {{comma .Requests}} requests
+(replicate 0), with road routing from OSRM. The figures cover the full run and use realized online car-hours for all three.</p>
+<ol>
+  <li><strong>Naive with driver assignment queueing:</strong> the baseline dispatch matcher with driver assignment queueing on and no other improvements.</li>
+  <li><strong>All improvements:</strong> the same matcher with driver assignment queueing, tuned supply repositioning and batch assignment every 20 seconds. Driver reassignments are off in both online matchers.</li>
+  <li><strong>Perfect foresight:</strong> a replay-verified schedule from an offline solver that knows every request in advance.</li>
+</ol>
+<div class="note">
+<p><strong>The efficiency gap is small; the wait gap is large.</strong>
+From (1) to (3), utilization goes from {{printf "%.1f" .First.Utilization}}% to {{printf "%.1f" .Third.Utilization}}% and trips per online
+car-hour from {{printf "%.2f" .First.TripsPerHour}} to {{printf "%.2f" .Third.TripsPerHour}}. Median wait goes from {{comma .First.MedianWait}} s
+to {{comma .Third.MedianWait}} s, and p90 wait from {{comma .First.P90Wait}} s to {{comma .Third.P90Wait}} s. Only the perfect-foresight
+schedule meets the service bar: completion of at least 98% and a p90 wait of at most 600 seconds.</p>
+</div>
+
+<h2>Three-way comparison</h2>
+<div class="table-scroll" role="region" aria-label="Three-way matching comparison" tabindex="0">
+<table>
+<thead><tr><th scope="col">Measure</th>{{range .Configurations}}<th scope="col">({{.Number}}) {{.Name}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Measures}}<tr><th scope="row">{{.Name}}</th>{{range .Values}}<td>{{.}}</td>{{end}}</tr>
+{{end}}</tbody>
+</table>
+</div>
+<p class="muted">Completed requests out of {{comma .Requests}}: {{range $i, $c := .Configurations}}{{if $i}}; {{end}}({{$c.Number}}) {{comma $c.Completed}}{{end}}.
+The <a href="/ride-hailing-simulator/64-requests-per-minute/">64 requests per minute simulation on this site</a> uses {{comma .PublishedFleet}} car shifts,
+so its results differ from this comparison, which uses {{comma .Shifts}}.</p>
+
+<h2>Supply efficiency, waits and completion</h2>
+<div class="charts">
+{{range .Charts}}<figure>
+<h3>{{.Title}}</h3>
+{{range .Bars}}<div class="bar-label"><span>({{.Number}}) {{if eq .Number 1}}Naive{{else}}{{.Name}}{{end}}</span><strong>{{.Label}}</strong></div>
+<div class="track" aria-hidden="true"><span class="bar bar-{{.Number}}" style="width: {{printf "%.2f" .Width}}%"></span></div>
+{{end}}
+</figure>
+{{end}}</div>
+<p class="muted">Every chart starts at zero. Percentages are drawn on a scale to 100%; the two wait charts use the same seconds scale.</p>
+
+<h2>About the perfect-foresight schedule</h2>
+<p>The offline solver scheduled the same shifts and requests with the same OSRM travel times, knowing every request in advance.
+The schedule was replayed against those travel times and the shift rules. Its {{comma .Third.Completed}} completed requests
+({{printf "%.2f" .Third.Completion}}%) are a proven lower bound on the number the best schedule can complete. It is not a proven optimum:
+the proven upper bound is {{comma .UpperBound}} requests, so the best schedule could complete up to {{comma .Gap}} more requests
+({{printf "%.2f" .GapPercent}}% of all requests). Use it as a reference for what better matching could achieve with these same cars,
+not as a deployable matcher.</p>
+<p>The perfect-foresight schedule also has a higher empty-driving share than the naive matcher with driver assignment queueing
+({{printf "%.1f" .Third.EmptyShare}}% versus {{printf "%.1f" .First.EmptyShare}}%), because it drives farther empty to reach riders.</p>
+<p>The solver caps every wait at 750 seconds and limits p90 wait to 600 seconds. It does not apply the simulator's 300-second
+assignment timeout or 1,200-second pickup timeout.</p>
+
+<h2>Definitions</h2>
+<p class="definitions">p90 wait is the wait within which 90% of completed trips start. Utilization is the share of online car time spent
+on a trip. Trips per online car-hour divides completed trips by realized online car-hours: each shift counts from its start until it
+goes offline, and a car still finishing an assigned trip or pickup at its scheduled end stays online until it is free.
+Empty-driving share is the share of distance driven without a rider, including repositioning.</p>
+<p class="muted">Source: robotaxi density report, section 6.1 and Table 5. These are simulated results, not measurements of a real service.</p>
+</body>
+</html>

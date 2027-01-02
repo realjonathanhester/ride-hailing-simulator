@@ -14,6 +14,8 @@ export default {
     const asset = path => env.ASSETS.fetch(new Request(new URL(root + path, url), request));
 
     if (rest === "/") return asset("/index.html");
+    if (rest === "/matching-comparison") return Response.redirect(new URL(root + "/matching-comparison/" + url.search, url), 301);
+    if (rest === "/matching-comparison/") return asset("/matching-comparison/index.html");
     if (rest.startsWith("/static/")) return asset(rest);
     if (rest.startsWith("/data/")) {
       // Set GOOGLE_MAPS_BROWSER_KEY (a Worker secret) only to a key that is
