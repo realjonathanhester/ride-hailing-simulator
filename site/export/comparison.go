@@ -228,7 +228,8 @@ func loadComparisonSnapshot(path string, levels []level) (*comparisonData, error
 		Configurations: snap.Configurations,
 	}
 	for _, l := range levels {
-		if l.RequestsPerMinute == 64 && l.Published {
+		// The comparison links to the matcher level; runs listed beside it have their own fleets.
+		if l.Slug == "64-requests-per-minute" && l.Published && l.Beside == "" {
 			d.PublishedFleet = l.FleetSize
 		}
 	}
@@ -329,7 +330,8 @@ func loadComparisonFromSources(site string, levels []level) (*comparisonData, er
 	d.Configurations = []comparisonConfiguration{naive, improved, foresight}
 	d.Gap, d.UpperBound = solved.Gap, solved.UpperBound
 	for _, l := range levels {
-		if l.RequestsPerMinute == 64 && l.Published {
+		// The comparison links to the matcher level; runs listed beside it have their own fleets.
+		if l.Slug == "64-requests-per-minute" && l.Published && l.Beside == "" {
 			d.PublishedFleet = l.FleetSize
 		}
 	}

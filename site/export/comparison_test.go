@@ -72,6 +72,7 @@ func TestMatchingComparisonFromSources(t *testing.T) {
 	writeComparisonFixture(t, filepath.Join(site, "web", "matching-comparison.html"), string(template))
 	save()
 	levels := []level{{RequestsPerMinute: 64, Slug: "64-requests-per-minute", Published: true, FleetSize: 1703}}
+	levels = append(levels, level{RequestsPerMinute: 64, Slug: "64-requests-per-minute-perfect-foresight", Beside: "64-requests-per-minute", Label: "Perfect foresight", Published: true, FleetSize: 1532})
 	d, err := loadComparison(site, levels)
 	if err != nil {
 		t.Fatal(err)
@@ -230,5 +231,44 @@ func TestMatchingComparisonBuildsFromSnapshotWithoutWorkspace(t *testing.T) {
 		if string(fromSnapshot) != string(fromSources) {
 			t.Errorf("snapshot-rendered matching-comparison.html differs from source-rendered page (%d vs %d bytes)", len(fromSnapshot), len(fromSources))
 		}
+	}
+}
+
+func TestMatchingComparisonUsesMatcherFleet(t *testing.T) {
+	var m manifest
+	raw, err := os.ReadFile("../manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	matcherFleet := 0
+	beside := 0
+	for _, l := range m.Levels {
+		if l.Slug == "64-requests-per-minute" {
+			matcherFleet = l.FleetSize
+		}
+		if l.Beside == "64-requests-per-minute" {
+			beside++
+		}
+	}
+	if matcherFleet == 0 || beside == 0 || matcherFleet == 1532 {
+		t.Fatalf("unexpected manifest: matcher fleet %d, runs beside it %d", matcherFleet, beside)
+	}
+	d, err := loadComparison("..", m.Levels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.PublishedFleet != matcherFleet {
+		t.Errorf("snapshot comparison fleet = %d, want matcher fleet %d", d.PublishedFleet, matcherFleet)
+	}
+	page, err := renderComparison("..", "matching-comparison.html", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("uses %s car shifts", comma(matcherFleet))
+	if !strings.Contains(string(page), want) {
+		t.Errorf("comparison page does not contain %q", want)
 	}
 }
