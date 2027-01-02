@@ -44,9 +44,21 @@ func (m *Matcher) Init(init model.MatchInit) error {
 	if config.BatchAssignmentEnabled && init.Settings.BatchMatchingIntervalSeconds == nil {
 		return fmt.Errorf("dispatch config: batch_assignment_enabled needs the core setting batch_matching_interval_seconds, which sets the batch window")
 	}
+	m.report.close()
 	m.setup(config)
 	m.info = init.Simulation
+	if init.Simulation.OutputDirectory != "" {
+		if err := m.report.openStream(init.Simulation.OutputDirectory, m.config.AuditRegret); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// Close releases any streaming decision-log file and removes an unconsumed
+// temporary file if the run ended before Summary completed.
+func (m *Matcher) Close() error {
+	return m.report.close()
 }
 
 func (m *Matcher) setup(config Config) {

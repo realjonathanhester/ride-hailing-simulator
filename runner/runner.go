@@ -102,6 +102,9 @@ func RunWithOptions(settingsPath string, paths Paths, options Options) (*simulat
 	if err != nil {
 		return nil, err
 	}
+	if closer, ok := matcher.(io.Closer); ok {
+		defer closer.Close()
+	}
 	router, err := NewRouter(settings.RoutingHook, settings)
 	if err != nil {
 		return nil, err

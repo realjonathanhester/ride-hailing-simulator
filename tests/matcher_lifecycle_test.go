@@ -280,3 +280,37 @@ func TestMatcherLifecycleLeavesExistingOutputsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestMatcherFileSourcePathMovedToOutput(t *testing.T) {
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "streamed.tmp")
+	want := "col1,col2\n1,2\n"
+	if err := os.WriteFile(srcFile, []byte(want), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleProbe = lifecycleRecorder{
+		summary: model.MatcherSummary{
+			Files: []model.MatcherFile{{Name: "streamed.csv", SourcePath: srcFile}},
+		},
+	}
+	directory, err := runLifecycle(t, lifecycleSettings(t, "lifecycle_test_matcher", ""), singleTripDemand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readOutput(t, directory, "streamed.csv"); got != want {
+		t.Fatalf("streamed.csv = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
+		t.Fatalf("expected source temp file %s to be removed after move, err=%v", srcFile, err)
+	}
+
+	// Setting both Data and SourcePath must be rejected.
+	lifecycleProbe = lifecycleRecorder{
+		summary: model.MatcherSummary{
+			Files: []model.MatcherFile{{Name: "bad.csv", Data: []byte("x"), SourcePath: srcFile}},
+		},
+	}
+	if _, err := runLifecycle(t, lifecycleSettings(t, "lifecycle_test_matcher", ""), singleTripDemand()); err == nil || !strings.Contains(err.Error(), "both Data and SourcePath") {
+		t.Fatalf("expected error when both Data and SourcePath are set, got %v", err)
+	}
+}

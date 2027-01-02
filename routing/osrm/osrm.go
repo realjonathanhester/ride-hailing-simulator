@@ -81,7 +81,7 @@ type Router struct {
 	costs      map[pair]cost // pairs a leg has used, kept for the whole run
 	prefetched map[pair]cost // pairs from the latest Prefetch call
 	persisted  map[pair]bool
-	geometries map[pair][]model.Location
+	geometries map[pair]string
 	cacheFile  *os.File
 	cacheOut   *bufio.Writer
 	// tableRequests and routeRequests count HTTP requests sent to OSRM.
@@ -127,7 +127,7 @@ func New(opts Options) (*Router, error) {
 	if opts.Client == nil {
 		opts.Client = &http.Client{Timeout: 60 * time.Second}
 	}
-	r := &Router{opts: opts, costs: map[pair]cost{}, persisted: map[pair]bool{}, geometries: map[pair][]model.Location{}}
+	r := &Router{opts: opts, costs: map[pair]cost{}, persisted: map[pair]bool{}, geometries: map[pair]string{}}
 	if opts.CachePath != "" {
 		if err := r.loadCache(); err != nil {
 			return nil, err
@@ -487,11 +487,11 @@ func (r *Router) geometry(p pair) ([]model.Location, error) {
 		return nil, nil
 	}
 	r.mu.Lock()
-	shape, ok := r.geometries[p]
+	encoded, ok := r.geometries[p]
 	r.mu.Unlock()
 	if ok {
 		r.cacheHits.Add(1)
-		return shape, nil
+		return polyline.Decode(encoded), nil
 	}
 	r.cacheMisses.Add(1)
 	var parsed struct {
@@ -507,12 +507,12 @@ func (r *Router) geometry(p pair) ([]model.Location, error) {
 	if len(parsed.Routes) == 0 {
 		return nil, fmt.Errorf("osrm: no route from %s to %s", p.from.coordinate(), p.to.coordinate())
 	}
-	shape = polyline.Decode(parsed.Routes[0].Geometry)
+	encoded = parsed.Routes[0].Geometry
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.geometries[p] = shape
-	r.appendCache(cacheLine{Kind: "g", From: [2]int64{p.from.lat, p.from.lng}, To: [2]int64{p.to.lat, p.to.lng}, Polyline: parsed.Routes[0].Geometry})
-	return shape, nil
+	r.geometries[p] = encoded
+	r.appendCache(cacheLine{Kind: "g", From: [2]int64{p.from.lat, p.from.lng}, To: [2]int64{p.to.lat, p.to.lng}, Polyline: encoded})
+	r.mu.Unlock()
+	return polyline.Decode(encoded), nil
 }
 
 // cacheLine is one JSON line of the cache file: a pair's cost ("c") or its
@@ -569,7 +569,7 @@ func (r *Router) loadCache() error {
 			r.costs[p] = *line.Cost
 			r.persisted[p] = true
 		case line.Kind == "g":
-			r.geometries[p] = polyline.Decode(line.Polyline)
+			r.geometries[p] = line.Polyline
 		}
 	}
 	if err := scanner.Err(); err != nil {

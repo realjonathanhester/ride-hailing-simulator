@@ -345,9 +345,12 @@ type MatcherSummary struct {
 }
 
 // MatcherFile is an extra output file. Name must be a plain file name.
+// Either Data is written to the output directory, or SourcePath is moved
+// (copied if across filesystems) into place as Name; both must not be set.
 type MatcherFile struct {
-	Name string
-	Data []byte
+	Name       string
+	Data       []byte
+	SourcePath string
 }
 
 // Triggers.

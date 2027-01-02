@@ -3,6 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,9 @@ func checkMatcherFiles(files []model.MatcherFile) error {
 		if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, `/\`) {
 			return fmt.Errorf("matcher file name %q must be a plain file name", f.Name)
 		}
+		if f.SourcePath != "" && len(f.Data) > 0 {
+			return fmt.Errorf("matcher file %q must not set both Data and SourcePath", f.Name)
+		}
 		if seen[f.Name] {
 			return fmt.Errorf("matcher file name %q collides with another output", f.Name)
 		}
@@ -111,7 +115,14 @@ func finishMatcherOutputs(settings model.Settings, result *simulator.Result, sum
 		return err
 	}
 	for _, f := range summary.Files {
-		if err := os.WriteFile(filepath.Join(dir, f.Name), f.Data, 0o644); err != nil {
+		dest := filepath.Join(dir, f.Name)
+		if f.SourcePath != "" {
+			if err := moveMatcherFile(f.SourcePath, dest); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.WriteFile(dest, f.Data, 0o644); err != nil {
 			return err
 		}
 	}
@@ -124,4 +135,35 @@ func finishMatcherOutputs(settings model.Settings, result *simulator.Result, sum
 		rows[i] = append(append([]string{}, row...), summary.ConfigSHA256)
 	}
 	return write(&csvio.Writer{Path: filepath.Join(dir, RunMetadataFile)}, columns, rows)
+}
+
+// moveMatcherFile moves a streamed matcher artifact into the output directory,
+// falling back to a streaming copy and remove when src and dest are on
+// different filesystems.
+func moveMatcherFile(src, dest string) error {
+	if err := os.Rename(src, dest); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		in.Close()
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	inErr := in.Close()
+	outErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if inErr != nil {
+		return inErr
+	}
+	if outErr != nil {
+		return outErr
+	}
+	return os.Remove(src)
 }
