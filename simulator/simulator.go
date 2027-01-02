@@ -36,6 +36,16 @@ type planStop struct {
 	// path is the leg's road geometry after its start point, ending at
 	// location (just [location] for a straight line).
 	path []model.Location
+	// profile is the road timing of path: profile[i] is the edge from the
+	// previous point (or the leg start) to path[i]. Nil means constant speed.
+	profile []pathEdge
+}
+
+// pathEdge is one edge of a leg's geometry, with the road time and distance
+// the router gives it.
+type pathEdge struct {
+	seconds float64
+	meters  float64
 }
 
 type request struct {
@@ -93,11 +103,19 @@ type car struct {
 	// legPath is the rest of the current leg's geometry after baseLocation,
 	// ending at the leg's target. Empty means a straight line to the target.
 	legPath []model.Location
+	// legProfile is the road timing of the current leg's geometry from
+	// baseLocation: legProfile[i] is the edge from the previous point (or
+	// baseLocation) to legPath[i]. Nil means constant speed along the leg.
+	legProfile []pathEdge
 	// trail holds geometry points passed (and reroute points) since the last
 	// supply event row, for driven_polyline.
-	trail      []model.Location
-	legEndAt   int64
-	dwellEndAt int64
+	trail []model.Location
+	// trailProfile is the road timing of trail, one edge per trail point,
+	// starting from the previous row's location. Nil when unknown.
+	trailProfile      []pathEdge
+	trailProfileKnown bool
+	legEndAt          int64
+	dwellEndAt        int64
 	// repositionTarget is where the car drives while phaseRepositioning.
 	repositionTarget model.Location
 	stops            []planStop
@@ -542,12 +560,23 @@ func (s *Simulator) position(c *car) (model.Location, int64) {
 
 // traverse returns where the car is now, its odometer, the leg geometry
 // points it has passed since baseLocation, and the geometry still ahead
-// (after the returned location), without committing. The car moves along
-// the leg geometry by the driven fraction of the leg distance; with a
-// single straight segment this is plain linear interpolation.
+// (after the returned location), without committing. With a road profile
+// the car moves by elapsed time along the road's own edge durations, so a
+// slow first half and a fast second half put it where the road speeds do.
+// Without one it moves along the leg geometry by the driven fraction of the
+// leg distance; with a single straight segment this is plain linear
+// interpolation.
 func (s *Simulator) traverse(c *car) (model.Location, int64, []model.Location, []model.Location) {
+	location, odometer, passed, rest, _, _ := s.traverseProfile(c)
+	return location, odometer, passed, rest
+}
+
+// traverseProfile is traverse, also returning the road timing of the passed
+// edges and of the edges still ahead (the first ahead edge starts at the
+// returned location). Both are nil when the leg has no road profile.
+func (s *Simulator) traverseProfile(c *car) (model.Location, int64, []model.Location, []model.Location, []pathEdge, []pathEdge) {
 	if c.phase != phaseDriving && c.phase != phaseRepositioning {
-		return c.baseLocation, c.baseOdometer, nil, c.legPath
+		return c.baseLocation, c.baseOdometer, nil, c.legPath, nil, c.legProfile
 	}
 	to := c.repositionTarget
 	if c.phase == phaseDriving {
@@ -559,16 +588,74 @@ func (s *Simulator) traverse(c *car) (model.Location, int64, []model.Location, [
 	}
 	if s.now >= c.legEndAt || c.legRemaining == 0 {
 		if s.now >= c.legEndAt {
-			return to, c.baseOdometer + c.legRemaining, tail[:len(tail)-1], nil
+			return to, c.baseOdometer + c.legRemaining, tail[:len(tail)-1], nil, c.legProfile, nil
 		}
-		return c.baseLocation, c.baseOdometer, nil, tail
+		return c.baseLocation, c.baseOdometer, nil, tail, nil, c.legProfile
 	}
 	elapsed := s.now - c.baseAt
 	duration := c.legEndAt - c.baseAt
+	if profile := c.legProfile; len(profile) == len(tail) && duration > 0 {
+		location, index, driven, edgeFraction := alongProfile(c.baseLocation, tail, profile, float64(elapsed)/float64(duration), c.legRemaining)
+		rest := append([]model.Location{}, tail[index:]...)
+		restProfile := append([]pathEdge{}, profile[index:]...)
+		if edgeFraction > 0 && index < len(tail) {
+			// Split the edge the car is on at its current location.
+			restProfile[0] = pathEdge{seconds: profile[index].seconds * (1 - edgeFraction), meters: profile[index].meters * (1 - edgeFraction)}
+		}
+		passedProfile := append([]pathEdge{}, profile[:index]...)
+		if edgeFraction > 0 && index < len(profile) {
+			passedProfile = append(passedProfile, pathEdge{seconds: profile[index].seconds * edgeFraction, meters: profile[index].meters * edgeFraction})
+		}
+		return location, c.baseOdometer + driven, tail[:index], rest, passedProfile, restProfile
+	}
 	driven := int64(math.Round(float64(c.legRemaining) * float64(elapsed) / float64(duration)))
 	fraction := float64(driven) / float64(c.legRemaining)
 	location, index := alongPath(c.baseLocation, tail, fraction)
-	return location, c.baseOdometer + driven, tail[:index], tail[index:]
+	return location, c.baseOdometer + driven, tail[:index], tail[index:], nil, nil
+}
+
+// alongProfile places a car that has spent timeFraction of its remaining
+// leg time on the road, walking the edges by their road durations. It
+// returns the location, how many tail points lie before it, the distance
+// driven (scaled to the leg's remaining distance) and how far along its
+// edge the car is (0 when it is exactly on a tail point).
+func alongProfile(start model.Location, tail []model.Location, profile []pathEdge, timeFraction float64, legRemaining int64) (model.Location, int, int64, float64) {
+	totalSeconds, totalMeters := 0.0, 0.0
+	for _, edge := range profile {
+		totalSeconds += edge.seconds
+		totalMeters += edge.meters
+	}
+	if totalSeconds <= 0 {
+		driven := int64(math.Round(float64(legRemaining) * timeFraction))
+		location, index := alongPath(start, tail, float64(driven)/float64(legRemaining))
+		return location, index, driven, 0
+	}
+	if timeFraction <= 0 {
+		return start, 0, 0, 0
+	}
+	target := timeFraction * totalSeconds
+	from := start
+	metersBefore := 0.0
+	for i, edge := range profile {
+		if edge.seconds > 0 && target < edge.seconds {
+			g := target / edge.seconds
+			location := model.Location{Lat: from.Lat + (tail[i].Lat-from.Lat)*g, Lng: from.Lng + (tail[i].Lng-from.Lng)*g}
+			driven := metersBefore + edge.meters*g
+			return location, i, scaleMeters(driven, totalMeters, legRemaining), g
+		}
+		target -= edge.seconds
+		metersBefore += edge.meters
+		from = tail[i]
+	}
+	return tail[len(tail)-1], len(tail) - 1, legRemaining, 0
+}
+
+func scaleMeters(meters, totalMeters float64, legRemaining int64) int64 {
+	if totalMeters <= 0 {
+		return 0
+	}
+	driven := int64(math.Round(float64(legRemaining) * meters / totalMeters))
+	return min(max(driven, 0), legRemaining)
 }
 
 // alongPath returns the point at fraction of the length of the path
@@ -611,42 +698,82 @@ func planarMeters(a, b model.Location) float64 {
 
 // legGeometry returns a routed leg's geometry after from, ending at to.
 func legGeometry(from, to model.Location, leg model.Leg) []model.Location {
+	points, _ := legGeometryProfile(from, to, leg)
+	return points
+}
+
+// legGeometryProfile is legGeometry plus the road timing of each edge of the
+// returned path, or nil when the leg carries no per-edge road speeds.
+func legGeometryProfile(from, to model.Location, leg model.Leg) ([]model.Location, []pathEdge) {
 	var points []model.Location
+	var profile []pathEdge
+	profiled := false
 	for _, segment := range leg.Segments {
-		for _, p := range segment.Polyline {
+		if len(segment.EdgeSeconds) > 0 && len(segment.EdgeSeconds) == len(segment.Polyline)-1 && len(segment.EdgeMeters) == len(segment.EdgeSeconds) {
+			profiled = true
+		}
+	}
+	previous := from
+	for _, segment := range leg.Segments {
+		annotated := len(segment.EdgeSeconds) > 0 && len(segment.EdgeSeconds) == len(segment.Polyline)-1 && len(segment.EdgeMeters) == len(segment.EdgeSeconds)
+		for j, p := range segment.Polyline {
 			if len(points) == 0 && p == from {
+				previous = p
 				continue
 			}
 			if len(points) > 0 && points[len(points)-1] == p {
 				continue
 			}
 			points = append(points, p)
+			edge := pathEdge{}
+			if annotated && j > 0 {
+				edge = pathEdge{seconds: segment.EdgeSeconds[j-1], meters: segment.EdgeMeters[j-1]}
+			} else if !annotated {
+				edge = pathEdge{seconds: float64(segment.DurationSeconds), meters: planarMeters(previous, p)}
+			}
+			profile = append(profile, edge)
+			previous = p
 		}
 	}
 	if len(points) == 0 || points[len(points)-1] != to {
 		points = append(points, to)
+		profile = append(profile, pathEdge{})
 	}
-	return points
+	if !profiled {
+		return points, nil
+	}
+	return points, profile
 }
 
 // plannedGeometry is start followed by every routed leg's geometry.
 func plannedGeometry(start model.Location, waypoints []model.Location, legs []model.Leg) ([]model.Location, [][]model.Location) {
-	planned := []model.Location{start}
-	paths := make([][]model.Location, len(waypoints))
-	from := start
-	for i, to := range waypoints {
-		paths[i] = legGeometry(from, to, legs[i])
-		planned = append(planned, paths[i]...)
-		from = to
-	}
+	planned, paths, _ := plannedGeometryProfiles(start, waypoints, legs)
 	return planned, paths
 }
 
+func plannedGeometryProfiles(start model.Location, waypoints []model.Location, legs []model.Leg) ([]model.Location, [][]model.Location, [][]pathEdge) {
+	planned := []model.Location{start}
+	paths := make([][]model.Location, len(waypoints))
+	profiles := make([][]pathEdge, len(waypoints))
+	from := start
+	for i, to := range waypoints {
+		paths[i], profiles[i] = legGeometryProfile(from, to, legs[i])
+		planned = append(planned, paths[i]...)
+		from = to
+	}
+	return planned, paths, profiles
+}
+
 // startLeg begins driving a leg from the car's (synced) base location.
-func (c *car) startLeg(distance, endAt int64, path []model.Location) {
+func (c *car) startLeg(distance, endAt int64, path []model.Location, profile []pathEdge) {
 	c.legRemaining, c.legEndAt, c.legPath = distance, endAt, path
+	c.legProfile = profile
+	if len(profile) != len(path) {
+		c.legProfile = nil
+	}
 	if n := len(c.trail); n == 0 || c.trail[n-1] != c.baseLocation {
 		c.trail = append(c.trail, c.baseLocation) // a turn point when rerouting mid-leg
+		c.trailProfile = append(c.trailProfile, pathEdge{})
 	}
 }
 
@@ -680,15 +807,28 @@ func (c *car) state() string {
 
 // sync commits the car's movement and time up to now.
 func (s *Simulator) sync(c *car) {
-	location, odometer, passed, rest := s.traverse(c)
+	location, odometer, passed, rest, passedProfile, restProfile := s.traverseProfile(c)
 	class := c.class()
 	c.classMeters[class] += odometer - c.baseOdometer
 	c.classSeconds[class] += s.now - c.accountedAt
 	c.accountedAt = s.now
 	if c.phase == phaseDriving || c.phase == phaseRepositioning {
 		c.legRemaining -= odometer - c.baseOdometer
+		before := len(c.trail)
 		c.trail = append(c.trail, passed...)
+		if c.legProfile != nil && passedProfile != nil {
+			c.trailProfile = append(c.trailProfile, passedProfile...)
+		} else if len(passed) > 0 {
+			c.trailProfileKnown = false
+		}
+		_ = before
 		c.legPath = rest
+		if c.legProfile != nil {
+			c.legProfile = restProfile
+			if len(restProfile) != len(rest) {
+				c.legProfile = nil
+			}
+		}
 	}
 	c.baseLocation, c.baseAt, c.baseOdometer = location, s.now, odometer
 }
@@ -700,8 +840,17 @@ func (s *Simulator) dwell(t model.StopType) int64 {
 	return s.settings.DropoffDwellSeconds
 }
 
+// keepsActiveLeg reports whether a synced car is driving toward a first stop
+// that the new plan leaves unchanged, so the rest of that leg stays valid.
+func (s *Simulator) keepsActiveLeg(c *car, newStops []planStop) bool {
+	return c.phase == phaseDriving && len(c.stops) > 0 && len(newStops) > 0 &&
+		model.StopKey(newStops[0].Stop) == model.StopKey(c.stops[0].Stop) &&
+		newStops[0].location == c.stops[0].location
+}
+
 // replan installs new stops on a synced car, routing from its current location
-// (or from the stop it is dwelling at, which stays first).
+// (or from the stop it is dwelling at, which stays first, or from the first
+// stop it is driving toward when the new plan keeps that stop first).
 func (s *Simulator) replan(c *car, stops []model.Stop) ([]model.Location, error) {
 	if c.phase == phaseRepositioning {
 		c.phase = phaseNone // any plan change ends a reposition where the car is
@@ -714,9 +863,18 @@ func (s *Simulator) replan(c *car, stops []model.Stop) ([]model.Location, error)
 	start := c.baseLocation
 	routed := newStops
 	clock := s.now
+	keepActiveLeg := false
 	if c.phase == phaseDwelling {
 		newStops[0] = c.stops[0]
 		start, routed, clock = newStops[0].location, newStops[1:], c.dwellEndAt
+	} else if s.keepsActiveLeg(c, newStops) {
+		// Mid-leg with an unchanged first stop: the car keeps driving the
+		// active leg it is on. Re-routing from the interpolated position
+		// would replace the leg's road travel time with one measured from a
+		// point placed by distance fraction, which ignores road speeds.
+		keepActiveLeg = true
+		newStops[0] = c.stops[0]
+		start, routed, clock = newStops[0].location, newStops[1:], c.legEndAt+s.dwell(newStops[0].Type)
 	}
 	waypoints := make([]model.Location, len(routed))
 	for i, stop := range routed {
@@ -726,10 +884,24 @@ func (s *Simulator) replan(c *car, stops []model.Stop) ([]model.Location, error)
 	if err != nil {
 		return nil, err
 	}
-	planned, paths := plannedGeometry(start, waypoints, legs)
+	planned, paths, profiles := plannedGeometryProfiles(start, waypoints, legs)
+	if keepActiveLeg {
+		// The planned route starts where the car is and follows the rest of
+		// the active leg to its first stop.
+		remaining := append([]model.Location{c.baseLocation}, c.legPath...)
+		if len(c.legPath) == 0 {
+			remaining = append(remaining, newStops[0].location)
+		}
+		if remaining[len(remaining)-1] == planned[0] {
+			planned = append(remaining, planned[1:]...)
+		} else {
+			planned = append(remaining, planned...)
+		}
+	}
 	for i := range routed {
 		routed[i].legDistance, routed[i].legDuration = legs[i].DistanceMeters, legs[i].DurationSeconds
 		routed[i].path = paths[i]
+		routed[i].profile = profiles[i]
 		clock += legs[i].DurationSeconds
 		routed[i].etaAt = clock
 		clock += s.dwell(routed[i].Type)
@@ -742,9 +914,9 @@ func (s *Simulator) replan(c *car, stops []model.Stop) ([]model.Location, error)
 		c.planCount++
 		c.planID = fmt.Sprintf("%s_plan_%d", c.input.SupplyID, c.planCount)
 	}
-	if c.phase != phaseDwelling && len(newStops) > 0 {
+	if c.phase != phaseDwelling && !keepActiveLeg && len(newStops) > 0 {
 		c.phase = phaseDriving
-		c.startLeg(newStops[0].legDistance, s.now+newStops[0].legDuration, newStops[0].path)
+		c.startLeg(newStops[0].legDistance, s.now+newStops[0].legDuration, newStops[0].path, newStops[0].profile)
 	}
 	s.schedule(c)
 	return planned, nil
@@ -810,7 +982,7 @@ func (s *Simulator) finishStop(c *car) {
 		if len(c.stops) > 0 {
 			next := c.stops[0]
 			c.phase = phaseDriving
-			c.startLeg(next.legDistance, s.now+next.legDuration, next.path)
+			c.startLeg(next.legDistance, s.now+next.legDuration, next.path, next.profile)
 			s.schedule(c)
 			return
 		}
@@ -882,7 +1054,7 @@ func (s *Simulator) finishStop(c *car) {
 	if len(c.stops) > 0 {
 		next := c.stops[0]
 		c.phase = phaseDriving
-		c.startLeg(next.legDistance, s.now+next.legDuration, next.path)
+		c.startLeg(next.legDistance, s.now+next.legDuration, next.path, next.profile)
 		s.schedule(c)
 		return
 	}
@@ -938,7 +1110,8 @@ func (s *Simulator) startReposition(c *car, target model.Location) {
 	}
 	c.phase, c.repositionTarget = phaseRepositioning, target
 	planned, paths := plannedGeometry(c.baseLocation, []model.Location{target}, legs)
-	c.startLeg(legs[0].DistanceMeters, s.now+legs[0].DurationSeconds, paths[0])
+	_, repositionProfiles := legGeometryProfile(c.baseLocation, target, legs[0])
+	c.startLeg(legs[0].DistanceMeters, s.now+legs[0].DurationSeconds, paths[0], repositionProfiles)
 	c.version++
 	s.push(&event{at: c.legEndAt, priority: priorityDropoff, id: c.input.SupplyID, kind: eventArrive, version: c.version})
 	s.activity++

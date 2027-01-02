@@ -82,8 +82,13 @@ type Router struct {
 	prefetched map[pair]cost // pairs from the latest Prefetch call
 	persisted  map[pair]bool
 	geometries map[pair][]model.Location
-	cacheFile  *os.File
-	cacheOut   *bufio.Writer
+	// profiles holds OSRM's per-edge durations and distances along a pair's
+	// geometry, from /route annotations. A geometry loaded from an older
+	// cache has no profile until it is fetched once.
+	profiles      map[pair]roadProfile
+	profilesKnown map[pair]bool
+	cacheFile     *os.File
+	cacheOut      *bufio.Writer
 	// tableRequests and routeRequests count HTTP requests sent to OSRM.
 	tableRequests, routeRequests atomic.Int64
 	// cacheHits counts pairs served from memory or the cache file without a
@@ -127,7 +132,7 @@ func New(opts Options) (*Router, error) {
 	if opts.Client == nil {
 		opts.Client = &http.Client{Timeout: 60 * time.Second}
 	}
-	r := &Router{opts: opts, costs: map[pair]cost{}, persisted: map[pair]bool{}, geometries: map[pair][]model.Location{}}
+	r := &Router{opts: opts, costs: map[pair]cost{}, persisted: map[pair]bool{}, geometries: map[pair][]model.Location{}, profiles: map[pair]roadProfile{}, profilesKnown: map[pair]bool{}}
 	if opts.CachePath != "" {
 		if err := r.loadCache(); err != nil {
 			return nil, err
@@ -256,13 +261,14 @@ func (r *Router) legs(start model.Location, waypoints []model.Location, withGeom
 		r.mu.Unlock()
 		segment := model.Segment{DistanceMeters: c.Distance, DurationSeconds: c.Duration}
 		if withGeometry {
-			shape, err := r.geometry(p)
+			shape, profile, err := r.geometry(p)
 			if err != nil {
 				return nil, r.recordFailure(err)
 			}
 			// Start and end the line exactly on the stops, so a car never
 			// jumps between a stop and OSRM's snapped road position.
 			segment.Polyline = append(append([]model.Location{from0}, shape...), waypoints[i])
+			segment.EdgeSeconds, segment.EdgeMeters = edgeProfile(from0, shape, waypoints[i], profile)
 		}
 		legs[i] = model.Leg{Segments: []model.Segment{segment}, DistanceMeters: c.Distance, DurationSeconds: c.Duration}
 		from0 = waypoints[i]
@@ -482,49 +488,116 @@ func (r *Router) table(sources, dests []point, target map[pair]cost) error {
 }
 
 // geometry returns the road shape between a pair, from /route.
-func (r *Router) geometry(p pair) ([]model.Location, error) {
+// roadProfile is OSRM's duration (seconds) and distance (meters) of each
+// edge between consecutive points of a route geometry.
+type roadProfile struct {
+	seconds []float64
+	meters  []float64
+}
+
+func (r *Router) geometry(p pair) ([]model.Location, roadProfile, error) {
 	if p.from == p.to {
-		return nil, nil
+		return nil, roadProfile{}, nil
 	}
 	r.mu.Lock()
 	shape, ok := r.geometries[p]
+	profile, haveProfile := r.profiles[p]
 	r.mu.Unlock()
-	if ok {
+	_ = haveProfile
+	if ok && (haveProfile || r.profilesChecked(p)) {
 		r.cacheHits.Add(1)
-		return shape, nil
+		return shape, profile, nil
 	}
 	r.cacheMisses.Add(1)
 	var parsed struct {
 		Routes []struct {
 			Geometry string `json:"geometry"`
+			Legs     []struct {
+				Annotation struct {
+					Duration []float64 `json:"duration"`
+					Distance []float64 `json:"distance"`
+				} `json:"annotation"`
+			} `json:"legs"`
 		} `json:"routes"`
 	}
 	path := "/route/v1/" + r.opts.Profile + "/" + p.from.coordinate() + ";" + p.to.coordinate() +
-		"?overview=full&geometries=polyline&steps=false&alternatives=false"
+		"?overview=full&geometries=polyline&steps=false&alternatives=false&annotations=duration,distance"
 	if err := r.get(path, &parsed); err != nil {
-		return nil, err
+		return nil, roadProfile{}, err
 	}
 	if len(parsed.Routes) == 0 {
-		return nil, fmt.Errorf("osrm: no route from %s to %s", p.from.coordinate(), p.to.coordinate())
+		return nil, roadProfile{}, fmt.Errorf("osrm: no route from %s to %s", p.from.coordinate(), p.to.coordinate())
 	}
-	shape = polyline.Decode(parsed.Routes[0].Geometry)
+	route := parsed.Routes[0]
+	fetched := polyline.Decode(route.Geometry)
+	profile = roadProfile{}
+	if len(route.Legs) > 0 {
+		a := route.Legs[0].Annotation
+		if len(a.Duration) == len(fetched)-1 && len(a.Distance) == len(fetched)-1 {
+			profile = roadProfile{seconds: a.Duration, meters: a.Distance}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.geometries[p] = shape
-	r.appendCache(cacheLine{Kind: "g", From: [2]int64{p.from.lat, p.from.lng}, To: [2]int64{p.to.lat, p.to.lng}, Polyline: parsed.Routes[0].Geometry})
-	return shape, nil
+	if ok {
+		// Keep the cached road shape, so a geometry cached before profiles
+		// existed stays exactly as it was.
+		if len(shape) != len(fetched) {
+			profile = roadProfile{}
+		}
+	} else {
+		shape = fetched
+		r.geometries[p] = shape
+		r.appendCache(cacheLine{Kind: "g", From: [2]int64{p.from.lat, p.from.lng}, To: [2]int64{p.to.lat, p.to.lng}, Polyline: route.Geometry})
+	}
+	r.profilesKnown[p] = true
+	if profile.seconds != nil {
+		r.profiles[p] = profile
+	}
+	// An "a" line with empty arrays records that OSRM gave no usable
+	// annotations, so later runs do not ask again.
+	r.appendCache(cacheLine{Kind: "a", From: [2]int64{p.from.lat, p.from.lng}, To: [2]int64{p.to.lat, p.to.lng}, Seconds: profile.seconds, Meters: profile.meters})
+	return shape, profile, nil
+}
+
+func (r *Router) profilesChecked(p pair) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.profilesKnown[p]
+}
+
+// edgeProfile lays a road profile onto the leg polyline start, shape..., end,
+// which adds the stops themselves at both ends. The connector from the start
+// stop to the road and from the road to the end stop get no road time: the
+// car is taken to be on the road from the moment the leg starts. It returns
+// nil when there is no usable profile.
+func edgeProfile(start model.Location, shape []model.Location, end model.Location, profile roadProfile) ([]float64, []float64) {
+	if len(shape) < 2 || len(profile.seconds) != len(shape)-1 || len(profile.meters) != len(shape)-1 {
+		return nil, nil
+	}
+	seconds := make([]float64, 0, len(shape)+1)
+	meters := make([]float64, 0, len(shape)+1)
+	seconds = append(seconds, 0)
+	meters = append(meters, 0)
+	seconds = append(seconds, profile.seconds...)
+	meters = append(meters, profile.meters...)
+	seconds = append(seconds, 0)
+	meters = append(meters, 0)
+	return seconds, meters
 }
 
 // cacheLine is one JSON line of the cache file: a pair's cost ("c") or its
 // encoded polyline ("g"). The first line is a header naming the dataset.
 type cacheLine struct {
-	Kind     string   `json:"k"`
-	From     [2]int64 `json:"f,omitempty"`
-	To       [2]int64 `json:"t,omitempty"`
-	Cost     *cost    `json:"c,omitempty"`
-	Polyline string   `json:"p,omitempty"`
-	Profile  string   `json:"profile,omitempty"`
-	Dataset  string   `json:"dataset_sha256,omitempty"`
+	Kind     string    `json:"k"`
+	From     [2]int64  `json:"f,omitempty"`
+	To       [2]int64  `json:"t,omitempty"`
+	Cost     *cost     `json:"c,omitempty"`
+	Polyline string    `json:"p,omitempty"`
+	Seconds  []float64 `json:"s,omitempty"`
+	Meters   []float64 `json:"m,omitempty"`
+	Profile  string    `json:"profile,omitempty"`
+	Dataset  string    `json:"dataset_sha256,omitempty"`
 }
 
 func (r *Router) appendCache(line cacheLine) {
@@ -570,6 +643,11 @@ func (r *Router) loadCache() error {
 			r.persisted[p] = true
 		case line.Kind == "g":
 			r.geometries[p] = polyline.Decode(line.Polyline)
+		case line.Kind == "a":
+			r.profilesKnown[p] = true
+			if len(line.Seconds) > 0 && len(line.Seconds) == len(line.Meters) {
+				r.profiles[p] = roadProfile{seconds: line.Seconds, meters: line.Meters}
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {

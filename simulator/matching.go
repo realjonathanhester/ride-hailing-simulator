@@ -564,11 +564,16 @@ func (s *Simulator) routePlan(c *car, stops []model.Stop) ([]model.Location, err
 	}
 	start := c.baseLocation
 	routed := newStops
+	keepActiveLeg := false
 	if c.phase == phaseDwelling {
 		newStops[0] = c.stops[0]
 		newStops[0].Stop = stops[0] // allow location update on the dwelling stop identity
 		newStops[0].location = s.stopLocation(s.requests[stops[0].RequestID], stops[0])
 		start, routed = newStops[0].location, newStops[1:]
+	} else if s.keepsActiveLeg(c, newStops) {
+		// Mirror replan: the car keeps the rest of its active leg.
+		keepActiveLeg = true
+		start, routed = c.stops[0].location, newStops[1:]
 	}
 	waypoints := make([]model.Location, len(routed))
 	for i, stop := range routed {
@@ -579,6 +584,17 @@ func (s *Simulator) routePlan(c *car, stops []model.Stop) ([]model.Location, err
 		return nil, err
 	}
 	planned, _ := plannedGeometry(start, waypoints, legs)
+	if keepActiveLeg {
+		remaining := append([]model.Location{c.baseLocation}, c.legPath...)
+		if len(c.legPath) == 0 {
+			remaining = append(remaining, c.stops[0].location)
+		}
+		if remaining[len(remaining)-1] == planned[0] {
+			planned = append(remaining, planned[1:]...)
+		} else {
+			planned = append(remaining, planned...)
+		}
+	}
 	return planned, nil
 }
 
