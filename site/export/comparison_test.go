@@ -183,3 +183,52 @@ func TestMatchingComparisonLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchingComparisonBuildsFromSnapshotWithoutWorkspace(t *testing.T) {
+	site := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(site, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{comparisonSnapshotFile, filepath.Join("web", "matching-comparison.html")} {
+		data, err := os.ReadFile(filepath.Join("..", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(site, rel), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m manifest
+	rawManifest, err := os.ReadFile("../manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawManifest, &m); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := loadComparison(site, m.Levels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromSnapshot, err := renderComparison(site, "matching-comparison.html", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"98.58%", "97 s", "463 s", "61.7%", "4.21", "26.5%", "1,532"} {
+		if !strings.Contains(string(fromSnapshot), want) {
+			t.Errorf("rendered snapshot page missing %q", want)
+		}
+	}
+
+	// When the raw /workspace inputs exist locally, verify the snapshot produces byte-identical HTML.
+	if fromSourcesData, err := loadComparisonFromSources("..", m.Levels); err == nil {
+		fromSources, err := renderComparison("..", "matching-comparison.html", fromSourcesData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(fromSnapshot) != string(fromSources) {
+			t.Errorf("snapshot-rendered matching-comparison.html differs from source-rendered page (%d vs %d bytes)", len(fromSnapshot), len(fromSources))
+		}
+	}
+}

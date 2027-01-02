@@ -25,16 +25,16 @@ type comparisonSources struct {
 }
 
 type comparisonConfiguration struct {
-	Number          int
-	Name            string
-	Completed       int
-	MedianWait      int
-	P90Wait         int
-	OnTripSeconds   int
-	OnlineSeconds   int
-	EmptyMeters     int
-	PassengerMeters int
-	Requests        int
+	Number          int    `json:"number,omitempty"`
+	Name            string `json:"name"`
+	Completed       int    `json:"completed"`
+	MedianWait      int    `json:"median_wait_seconds"`
+	P90Wait         int    `json:"p90_wait_seconds"`
+	OnTripSeconds   int    `json:"on_trip_seconds"`
+	OnlineSeconds   int    `json:"online_seconds"`
+	EmptyMeters     int    `json:"empty_meters"`
+	PassengerMeters int    `json:"passenger_meters"`
+	Requests        int    `json:"requests"`
 }
 
 func comma(n int) string {
@@ -189,7 +189,69 @@ func loadComparisonSimulation(directory, name string, requests int) (comparisonC
 	return c, metadata, err
 }
 
+const comparisonSnapshotFile = "matching_comparison_snapshot.json"
+
+type comparisonSnapshot struct {
+	Requests       int                       `json:"requests"`
+	Shifts         int                       `json:"shifts"`
+	ReplayVerified bool                      `json:"replay_verified"`
+	UpperBound     int                       `json:"upper_bound"`
+	Gap            int                       `json:"gap"`
+	Configurations []comparisonConfiguration `json:"configurations"`
+	SHA256         map[string]string         `json:"source_sha256"`
+}
+
+func loadComparisonSnapshot(path string, levels []level) (*comparisonData, error) {
+	var snap comparisonSnapshot
+	if err := comparisonJSON(path, &snap); err != nil {
+		return nil, err
+	}
+	if !snap.ReplayVerified {
+		return nil, fmt.Errorf("%s: perfect-foresight results are not verified", path)
+	}
+	if snap.Requests <= 0 || snap.Shifts <= 0 || len(snap.Configurations) != 3 {
+		return nil, fmt.Errorf("%s: incomplete comparison snapshot", path)
+	}
+	if len(snap.SHA256) == 0 {
+		return nil, fmt.Errorf("%s: missing source_sha256 checksums", path)
+	}
+	for file, sum := range snap.SHA256 {
+		if len(sum) != 64 {
+			return nil, fmt.Errorf("%s: invalid sha256 for %s", path, file)
+		}
+	}
+	d := &comparisonData{
+		Requests:       snap.Requests,
+		Shifts:         snap.Shifts,
+		Gap:            snap.Gap,
+		UpperBound:     snap.UpperBound,
+		Configurations: snap.Configurations,
+	}
+	for _, l := range levels {
+		if l.RequestsPerMinute == 64 && l.Published {
+			d.PublishedFleet = l.FleetSize
+		}
+	}
+	for i := range d.Configurations {
+		c := &d.Configurations[i]
+		c.Number = i + 1
+		if c.Requests != d.Requests || c.Requests <= 0 || c.OnlineSeconds <= 0 || c.EmptyMeters+c.PassengerMeters <= 0 {
+			return nil, fmt.Errorf("%s: %s: missing comparison totals", path, c.Name)
+		}
+	}
+	d.prepare()
+	return d, nil
+}
+
 func loadComparison(site string, levels []level) (*comparisonData, error) {
+	snapshotPath := filepath.Join(site, comparisonSnapshotFile)
+	if _, err := os.Stat(snapshotPath); err == nil {
+		return loadComparisonSnapshot(snapshotPath, levels)
+	}
+	return loadComparisonFromSources(site, levels)
+}
+
+func loadComparisonFromSources(site string, levels []level) (*comparisonData, error) {
 	var sources comparisonSources
 	if err := comparisonJSON(filepath.Join(site, "matching_comparison.json"), &sources); err != nil {
 		return nil, err

@@ -51,4 +51,4 @@ jobs:
           node-version: "22"
 
       - name: Run the hosted site Worker routing tests
-        run: node --test site/test/worker.test.mjs
+        run: node --test site/test/worker.test.mjs site/test/playback_layer.test.mjs
